@@ -1,0 +1,80 @@
+# Prueba y empaqueta el mod en cada commit que llega a main. El .hmod queda en la propia
+# ejecución: pestaña Actions, la ejecución del commit, apartado Artifacts.
+# Para sacar una versión nueva, sube `version` en horizon-mod.toml.
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compilar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Leer la versión del mod y su SDK
+        id: mod
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import tomllib
+          mod = tomllib.load(open("horizon-mod.toml", "rb"))
+          cargo = tomllib.load(open("Cargo.toml", "rb"))
+          print(f"id={mod['id']}")
+          print(f"version={mod['version']}")
+          print(f"sdk={cargo['package']['metadata']['horizon']['sdk']}")
+          EOF
+
+      - name: Actualizar Rust
+        run: rustup toolchain install stable --profile minimal
+
+      # La herramienta debe ser la del mismo Horizon para el que está hecho el mod. Compilarla
+      # tarda unos minutos, así que se guarda y solo se repite al cambiar de SDK.
+      - name: Buscar cargo-horizon-mod guardado
+        id: herramienta
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cargo/bin/cargo-horizon-mod
+          key: cargo-horizon-mod-${{ runner.os }}-${{ steps.mod.outputs.sdk }}
+
+      - name: Compilar cargo-horizon-mod
+        if: steps.herramienta.outputs.cache-hit != 'true'
+        env:
+          SDK: ${{ steps.mod.outputs.sdk }}
+        run: cargo install --locked --git https://github.com/horizon-rust/horizon --rev "$SDK" cargo-horizon-mod
+
+      - name: Guardar cargo-horizon-mod
+        if: steps.herramienta.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cargo/bin/cargo-horizon-mod
+          key: ${{ steps.herramienta.outputs.cache-primary-key }}
+
+      - name: Bajar el SDK y revisar el proyecto
+        run: cargo horizon-mod check
+
+      # Sin --locked: Cargo.lock lleva la versión del mod y fallaría al subirla a mano.
+      - name: Pruebas
+        run: cargo test
+
+      - name: Empaquetar
+        env:
+          ID: ${{ steps.mod.outputs.id }}
+        run: |
+          cargo horizon-mod build --wasm
+          cargo horizon-mod check "target/horizon-mod/$ID.hmod"
+
+      - name: Dejar el .hmod para descargar
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.mod.outputs.id }}-${{ steps.mod.outputs.version }}
+          path: target/horizon-mod/${{ steps.mod.outputs.id }}.hmod
+          if-no-files-found: error
