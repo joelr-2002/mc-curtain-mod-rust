@@ -1,5 +1,6 @@
 # Prueba y empaqueta el mod en cada commit que llega a main. El .hmod queda en la propia
-# ejecución: pestaña Actions, la ejecución del commit, apartado Artifacts.
+# ejecución (pestaña Actions, la ejecución del commit, apartado Artifacts) y, si la versión de
+# horizon-mod.toml aún no tiene release, se publica una con él.
 # Para sacar una versión nueva, sube `version` en horizon-mod.toml.
 name: Compilar
 
@@ -16,6 +17,11 @@ jobs:
   compilar:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      id: ${{ steps.mod.outputs.id }}
+      nombre: ${{ steps.mod.outputs.nombre }}
+      version: ${{ steps.mod.outputs.version }}
+      sdk: ${{ steps.mod.outputs.sdk }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,6 +35,7 @@ jobs:
           mod = tomllib.load(open("horizon-mod.toml", "rb"))
           cargo = tomllib.load(open("Cargo.toml", "rb"))
           print(f"id={mod['id']}")
+          print(f"nombre={mod['name']}")
           print(f"version={mod['version']}")
           print(f"sdk={cargo['package']['metadata']['horizon']['sdk']}")
           EOF
@@ -78,3 +85,34 @@ jobs:
           name: ${{ steps.mod.outputs.id }}-${{ steps.mod.outputs.version }}
           path: target/horizon-mod/${{ steps.mod.outputs.id }}.hmod
           if-no-files-found: error
+
+  # Aparte, para que lo que se compila arriba no tenga permiso de escritura en el repositorio.
+  publicar:
+    needs: compilar
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ID: ${{ needs.compilar.outputs.id }}
+      NOMBRE: ${{ needs.compilar.outputs.nombre }}
+      VERSION: ${{ needs.compilar.outputs.version }}
+      SDK: ${{ needs.compilar.outputs.sdk }}
+    steps:
+      - name: Traer el .hmod
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.compilar.outputs.id }}-${{ needs.compilar.outputs.version }}
+
+      - name: Publicar la release si la versión es nueva
+        run: |
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "La versión $VERSION ya tiene su release."
+            exit 0
+          fi
+          mv "$ID.hmod" "$ID-$VERSION.hmod"
+          gh release create "v$VERSION" "$ID-$VERSION.hmod" --target "$GITHUB_SHA" \
+            --title "$NOMBRE $VERSION" --notes "Hecho para Horizon ${SDK:0:7}." --generate-notes
