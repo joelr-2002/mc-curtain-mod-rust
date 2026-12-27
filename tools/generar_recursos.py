@@ -1,0 +1,644 @@
+# -*- coding: utf-8 -*-
+"""Genera assets/, data/ e icon.png del mod Cortinas.
+
+Uso (desde la carpeta del mod):  python tools/generar_recursos.py
+Necesita Python 3.9+ y Pillow. Todo lo que sale de aqui es propio: ninguna textura
+ni sonido se copia de Minecraft.
+
+Orientacion de los modelos: se dibujan para facing=north. Quien mira esta al norte
+(z = 0) y la pared o la ventana queda detras, en z = 16. Su izquierda es x = 16.
+"""
+import itertools
+import json
+import random
+import shutil
+from pathlib import Path
+
+from PIL import Image
+
+ID = "cortinas"
+ROOT = Path(__file__).resolve().parent.parent
+ASSETS = ROOT / "assets" / ID
+DATA = ROOT / "data" / ID
+
+# Color de la tela de cada tinte (propio, no es la paleta del juego).
+COLORS = {
+    "white": (232, 230, 222),
+    "orange": (222, 120, 38),
+    "magenta": (184, 70, 170),
+    "light_blue": (106, 174, 218),
+    "yellow": (238, 194, 60),
+    "lime": (126, 188, 46),
+    "pink": (234, 146, 170),
+    "gray": (78, 84, 90),
+    "light_gray": (160, 160, 152),
+    "cyan": (34, 140, 146),
+    "purple": (122, 52, 166),
+    "blue": (56, 66, 156),
+    "brown": (118, 78, 48),
+    "green": (86, 110, 36),
+    "red": (166, 40, 38),
+    "black": (36, 36, 42),
+}
+WOOD = (116, 78, 46)
+ROPE = (206, 166, 84)
+
+FACINGS = ["north", "south", "east", "west"]
+TURN = {"north": 0, "east": 90, "south": 180, "west": 270}
+HANGS = ["wall", "center"]
+ROWS = ["single", "top", "middle", "bottom"]
+SIDES = ["single", "left", "middle", "right"]
+FLAGS = ["false", "true"]
+# La cortina centrada va en medio del bloque: la misma forma, 6 pixeles mas cerca.
+SHIFT = {"wall": 0.0, "center": -6.0}
+
+
+# --------------------------------------------------------------------------- utilidades
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes((json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+
+def tone(color, factor):
+    return tuple(max(0, min(255, int(round(c * factor)))) for c in color)
+
+
+def number(value):
+    """Un entero se escribe sin decimales."""
+    value = round(value, 5)
+    return int(value) if value == int(value) else value
+
+
+# --------------------------------------------------------------------------- texturas
+
+# Pliegues de la tela: dos columnas hundidas y dos salientes, igual que el modelo.
+FOLD = [0.77, 0.84, 1.0, 0.95]
+
+
+def gathered_tone(u):
+    """Tela recogida: pliegues de un pixel, simetricos desde los dos bordes."""
+    edge = min(u, 15 - u)
+    return 1.0 if edge % 2 == 1 else 0.72
+
+
+def cloth_texture(name, color, fold, hem):
+    rng = random.Random("%s/%s" % (name, "gathered" if fold is gathered_tone else "cloth"))
+    streak = [rng.uniform(-0.02, 0.02) for _ in range(16)]
+    image = Image.new("RGB", (16, 16))
+    for v in range(16):
+        for u in range(16):
+            factor = fold(u) + streak[u] + rng.uniform(-0.022, 0.022)
+            if hem and v == 12:
+                factor *= 1.10 if u % 2 else 1.02
+            elif hem and v >= 13:
+                factor *= 0.80
+            image.putpixel((u, v), tone(color, factor))
+    return image
+
+
+def rod_texture():
+    """Filas 0-1 frente, 2-3 arriba, 4-5 abajo, 8-11 remate."""
+    rng = random.Random("rod")
+    rows = {0: 1.16, 1: 0.92, 2: 1.22, 3: 1.08, 4: 0.72, 5: 0.66, 8: 1.0, 9: 1.1, 10: 0.86, 11: 0.7}
+    image = Image.new("RGB", (16, 16))
+    for v in range(16):
+        for u in range(16):
+            image.putpixel((u, v), tone(WOOD, rows.get(v, 0.9) + rng.uniform(-0.05, 0.05)))
+    return image
+
+
+def tie_texture():
+    """Cordon trenzado que sujeta la cortina abierta."""
+    image = Image.new("RGB", (16, 16))
+    for v in range(16):
+        for u in range(16):
+            image.putpixel((u, v), tone(ROPE, [1.08, 0.94, 0.78][(u + v) % 3]))
+    return image
+
+
+def item_texture(color):
+    """Icono plano: barra y dos panos recogidos a los lados."""
+    image = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+
+    def put(x, y, rgb):
+        image.putpixel((x, y), rgb + (255,))
+
+    for x in range(16):
+        put(x, 1, tone(WOOD, 1.2))
+        put(x, 2, tone(WOOD, 0.82))
+    for x in (0, 15):
+        put(x, 0, tone(WOOD, 0.95))
+        put(x, 3, tone(WOOD, 0.6))
+    # Ultima columna del pano izquierdo en cada fila; el derecho es su espejo.
+    widths = {3: 7, 4: 7, 5: 7, 6: 6, 7: 6, 8: 5, 9: 4, 10: 3, 11: 4, 12: 4, 13: 5, 14: 5}
+    folds = {1: 0.80, 2: 1.0, 3: 0.86, 4: 1.04, 5: 0.84, 6: 1.0, 7: 0.80}
+    for y, last in widths.items():
+        for x in range(1, last + 1):
+            factor = folds[x]
+            if x == last and last < 7:
+                factor = 0.70
+            if y == 3:
+                factor *= 0.90
+            if y == 14:
+                factor *= 0.78
+            rgb = tone(ROPE, [1.08, 0.9, 0.76][x % 3]) if y == 10 else tone(color, factor)
+            put(x, y, rgb)
+            put(15 - x, y, rgb)
+    for x in (2, 4, 6):
+        put(x, 2, tone(color, 1.0))
+        put(15 - x, 2, tone(color, 1.0))
+    return image
+
+
+def mod_icon():
+    """Una ventana con dos cortinas rojas recogidas, a 32x32 y ampliada 8 veces."""
+    image = Image.new("RGB", (32, 32), (214, 196, 164))
+    rng = random.Random("icon")
+
+    def box(x0, y0, x1, y1, rgb):
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                image.putpixel((x, y), rgb)
+
+    for y in range(32):
+        for x in range(32):
+            image.putpixel((x, y), tone((214, 196, 164), 1 + rng.uniform(-0.025, 0.025)))
+    box(6, 7, 26, 27, tone(WOOD, 0.95))
+    for y in range(8, 26):
+        box(7, y, 25, y + 1, (134 + (y - 8) * 4, 190 + (y - 8) * 2, 232))
+    box(17, 10, 21, 14, (252, 226, 122))
+    box(7, 21, 25, 26, (112, 160, 74))
+    box(7, 21, 25, 22, (138, 186, 90))
+    box(15, 8, 17, 26, tone(WOOD, 1.1))
+    box(7, 16, 25, 18, tone(WOOD, 1.1))
+    red = COLORS["red"]
+    last = {5: 13, 6: 13, 7: 13, 8: 13, 9: 12, 10: 12, 11: 12, 12: 11, 13: 11, 14: 10, 15: 9, 16: 8,
+            17: 7, 18: 6, 19: 6, 20: 7, 21: 8, 22: 8, 23: 8, 24: 9, 25: 9, 26: 9, 27: 9, 28: 9}
+    for y, edge in last.items():
+        for x in range(2, edge + 1):
+            factor = [0.82, 1.06, 1.0, 0.76][(x - 2) % 4]
+            if x == edge:
+                factor = 0.62
+            if y >= 27:
+                factor *= 0.78
+            rgb = tone(ROPE, [1.1, 0.95, 0.8][(x + y) % 3]) if y in (18, 19) else tone(red, factor)
+            image.putpixel((x, y), rgb)
+            image.putpixel((31 - x, y), rgb)
+    box(1, 3, 31, 4, tone(WOOD, 1.3))
+    box(1, 4, 31, 5, tone(WOOD, 0.9))
+    for x0 in (0, 30):
+        box(x0, 2, x0 + 2, 6, tone(WOOD, 0.7))
+    return image.resize((256, 256), Image.NEAREST)
+
+
+# --------------------------------------------------------------------------- modelos
+
+def face_uv(direction, x0, y0, z0, x1, y1, z1):
+    """El recorte de textura que Minecraft usa por defecto, escrito a mano para no depender de ello."""
+    return {
+        "north": [16 - x1, 16 - y1, 16 - x0, 16 - y0],
+        "south": [x0, 16 - y1, x1, 16 - y0],
+        "west": [z0, 16 - y1, z1, 16 - y0],
+        "east": [16 - z1, 16 - y1, 16 - z0, 16 - y0],
+        "up": [x0, z0, x1, z1],
+        "down": [x0, 16 - z1, x1, 16 - z0],
+    }[direction]
+
+
+def element(box, faces, texture, uv=None, behind=(), ahead=()):
+    """Una caja con las caras pedidas. `uv` sustituye el recorte de alguna cara.
+
+    Con la cortina cerrada, la luz del bloque es la de delante si cuelga de una pared, y ninguna si
+    cuelga en medio de un hueco. Las caras de `behind` y de `ahead` llevan el `cullface` de atras o
+    de delante para tomar la luz que hay a ese lado."""
+    x0, y0, z0, x1, y1, z1 = box
+    border = {"west": x0 == 0, "east": x1 == 16, "down": y0 == 0, "up": y1 == 16, "north": z0 == 0, "south": z1 == 16}
+    out = {}
+    for direction in faces:
+        rect = (uv or {}).get(direction) or face_uv(direction, *box)
+        face = {"uv": [number(max(0, min(16, v))) for v in rect], "texture": texture}
+        if direction in behind:
+            face["cullface"] = "south"
+        elif direction in ahead:
+            face["cullface"] = "north"
+        elif border[direction]:
+            # Una cara en el borde del bloque se ahorra si el vecino la tapa.
+            face["cullface"] = direction
+        out[direction] = face
+    return {"from": [number(v) for v in (x0, y0, z0)], "to": [number(v) for v in (x1, y1, z1)], "faces": out}
+
+
+def model(elements, textures=None):
+    out = {"ambientocclusion": False}
+    if textures:
+        out["textures"] = textures
+    out["elements"] = elements
+    return out
+
+
+def heights(row):
+    """Donde empieza y acaba la tela: bajo la barra arriba, un pixel sobre el suelo abajo."""
+    bottom = 1 if row in ("single", "bottom") else 0
+    top = 13 if row in ("single", "top") else 16
+    return bottom, top
+
+
+def ends(row):
+    """Caras de arriba y abajo que quedan a la vista."""
+    faces = []
+    if row in ("single", "top"):
+        faces.append("up")
+    if row in ("single", "bottom"):
+        faces.append("down")
+    return faces
+
+
+# La columna mas oscura de la tela, para los cantos de un pixel y lo que queda en sombra.
+SHADE = [0, 0, 1, 16]
+# Las caras que llevan la luz de delante en una cortina colgada en medio de un hueco. Las de arriba y
+# abajo asoman por los dos lados y llevan la del bloque.
+FRONT = ["north", "west", "east"]
+
+
+def strips(row, dz, count, ahead=()):
+    """Tela ondulada: tiras de dos pixeles que se turnan delante y detras."""
+    y0, y1 = heights(row)
+    out = []
+    for i in range(count):
+        x0 = i * 2
+        front = i % 2 == 0
+        z0 = (13 if front else 14) + dz
+        edge = [0, 16 - y1, 1, 16 - y0]
+        out.append(element((x0, y0, z0, x0 + 2, y1, z0 + 1),
+                           ["north", "south", "west", "east"] + ends(row), "#cloth",
+                           {"west": edge, "east": edge}, ["south"] if front else ["south", "west", "east"], ahead))
+        if row in ("single", "top") and front:
+            out.append(tab(x0, x0 + 2, dz, ahead))
+    return out
+
+
+def lining(row, hang):
+    """El forro. Es lo que tapa la luz: llega a los bordes del bloque, tambien por encima de la barra
+    y por debajo del bajo."""
+    if hang == "wall":
+        return [element((0, 0, 15, 16, 16, 16), ["north", "south", "west", "east"] + ends(row), "#cloth",
+                        {"north": SHADE, "west": SHADE, "east": SHADE})]
+    # Una hoja en medio de la tela y, bajo el bajo, un pixel macizo: por una hoja se colaria el sol.
+    out = [element((0, 0, 8.5, 16, 16, 8.5), ["north", "south"], "#cloth", {"north": SHADE}, ["south"], FRONT)]
+    if row in ("single", "bottom"):
+        out.append(element((0, 0, 8, 16, 1, 9), ["north", "south", "west", "east", "up", "down"], "#cloth",
+                           {"north": SHADE, "west": SHADE, "east": SHADE}, ["south", "up"], FRONT))
+    # Si se pone un bloque macizo pegado a la cortina, el juego quita las caras que miran hacia el.
+    # Estas dos hojas, escondidas entre las demas, se quedan y tapan el agujero.
+    out.append(element((0, 0, 9.1, 16, 16, 9.1), ["north"], "#cloth"))
+    out.append(element((0, 0, 7.9, 16, 16, 7.9), ["south"], "#cloth"))
+    return out
+
+
+def tab(x0, x1, dz, ahead=()):
+    """Presilla que abraza la barra."""
+    return element((x0, 13, 12.5 + dz, x1, 15.5, 15.5 + dz),
+                   ["north", "south", "west", "east", "up", "down"], "#cloth",
+                   {"up": [16 - x1, 0, 16 - x0, 3], "down": [16 - x1, 0, 16 - x0, 3],
+                    "west": [0, 0, 3, 2.5], "east": [0, 0, 3, 2.5]}, ["south"], ahead and ["north"])
+
+
+def bundle(row, dz, left, width):
+    """Tela recogida contra un borde."""
+    y0, y1 = heights(row)
+    x0, x1 = (16 - width, 16) if left else (0, width)
+    side = ["west", "east"]
+    out = [element((x0, y0, 13 + dz, x1, y1, 15 + dz), ["north", "south"] + side + ends(row), "#cloth")]
+    for k in range(1, width, 2):
+        p0 = 16 - k - 1 if left else k
+        out.append(element((p0, y0, 12 + dz, p0 + 1, y1, 13 + dz), ["north"] + side + ends(row), "#cloth",
+                           {"west": [0, 16 - y1, 1, 16 - y0], "east": [0, 16 - y1, 1, 16 - y0]}))
+    if row in ("single", "top"):
+        out.append(tab(x0, x1, dz))
+    return out
+
+
+def tied(row, dz, left, width):
+    """Tela recogida y, en la fila de abajo, sujeta con su cordon."""
+    out = bundle(row, dz, left, width)
+    if row in ("single", "bottom"):
+        x0, x1 = (15.5 - width, 16) if left else (0, width + 0.5)
+        out.append(element((x0, 8, 11.5 + dz, x1, 10, 15.5 + dz),
+                           ["north", "south", "west", "east", "up", "down"], "#tie"))
+    return out
+
+
+# Lo que ocupa la tela recogida: menos si comparte la pieza con la del otro lado.
+NARROW, WIDE = 3, 5
+
+
+def gathered(row, dz, where):
+    if where == "both":
+        return tied(row, dz, True, NARROW) + tied(row, dz, False, NARROW)
+    return tied(row, dz, where == "left", WIDE)
+
+
+# La tela en movimiento: `src/motion.rs` coloca estos trozos en cada fotograma. Van de x = 0 hacia
+# la derecha, como los de una cortina de pared.
+SLIDING = {
+    "half": lambda row: strips(row, 0, 4),
+    "fold_narrow": lambda row: bundle(row, 0, False, NARROW),
+    "fold_wide": lambda row: bundle(row, 0, False, WIDE),
+}
+
+
+def rod(dz, ahead):
+    faces = ["north", "south", "up", "down"]
+    front = {"north": [0, 0, 16, 2], "south": [0, 0, 16, 2], "up": [0, 2, 16, 4], "down": [0, 4, 16, 6]}
+    out = [element((0, 13, 13 + dz, 16, 15, 15 + dz), faces, "#rod", front, ["south"], ahead)]
+    if ahead:
+        # La que queda a la vista si un bloque pegado le quita caras a la otra, como en `lining`.
+        out.append(element((0, 13.5, 13.5 + dz, 16, 14.5, 14.5 + dz), faces, "#rod", front))
+    return out
+
+
+def rod_end(dz, left, wall):
+    """Remate que asoma por el extremo y, contra una pared, su soporte."""
+    x0, x1 = (16, 17.5) if left else (-1.5, 0)
+    knob = {d: [0, 8, 3, 11] for d in ("north", "south", "west", "east", "up", "down")}
+    out = [element((x0, 12.5, 12.5 + dz, x1, 15.5, 15.5 + dz),
+                   ["north", "south", "west", "east", "up", "down"], "#rod", knob)]
+    if wall:
+        b0 = 14.5 if left else 0.5
+        out.append(element((b0, 13.5, 15, b0 + 1, 14.5, 16), ["west", "east", "up", "down"], "#rod",
+                           {d: [0, 4, 1, 5] for d in ("west", "east", "up", "down")}))
+    return out
+
+
+def write_models():
+    blocks = ASSETS / "models" / "block"
+    rod_textures = {"particle": ID + ":block/curtain_rod", "rod": ID + ":block/curtain_rod"}
+    for hang in HANGS:
+        dz = SHIFT[hang]
+        ahead = FRONT if hang == "center" else []
+        write_json(blocks / ("rod_%s.json" % hang), model(rod(dz, ahead), rod_textures))
+        for left in (True, False):
+            name = "rod_end_%s_%s" % ("left" if left else "right", hang)
+            write_json(blocks / (name + ".json"), model(rod_end(dz, left, hang == "wall"), rod_textures))
+        for row in ROWS:
+            write_json(blocks / "template" / ("cloth_%s_%s.json" % (row, hang)),
+                       model(strips(row, dz, 8, ahead) + lining(row, hang)))
+            for where in ("left", "right", "both"):
+                write_json(blocks / "template" / ("gathered_%s_%s_%s.json" % (where, row, hang)),
+                           model(gathered(row, dz, where)))
+    for name, elements in SLIDING.items():
+        for row in ROWS:
+            write_json(blocks / "template" / ("%s_%s.json" % (name, row)), model(elements(row)))
+    for color in COLORS:
+        def cloth(kind, row):
+            hem = "_hem" if row in ("single", "bottom") else ""
+            return "%s:block/%s_curtain%s%s" % (ID, color, kind, hem)
+
+        for hang in HANGS:
+            for row in ROWS:
+                plain = cloth("", row)
+                write_json(blocks / color / ("cloth_%s_%s.json" % (row, hang)), {
+                    "parent": "%s:block/template/cloth_%s_%s" % (ID, row, hang),
+                    "textures": {"particle": plain, "cloth": plain}})
+                for where in ("left", "right", "both"):
+                    folded = cloth("_gathered", row)
+                    write_json(blocks / color / ("gathered_%s_%s_%s.json" % (where, row, hang)), {
+                        "parent": "%s:block/template/gathered_%s_%s_%s" % (ID, where, row, hang),
+                        "textures": {"particle": folded, "cloth": folded, "tie": ID + ":block/curtain_tie"}})
+        for name in SLIDING:
+            for row in ROWS:
+                texture = cloth("" if name == "half" else "_gathered", row)
+                write_json(blocks / color / ("%s_%s.json" % (name, row)), {
+                    "parent": "%s:block/template/%s_%s" % (ID, name, row),
+                    "textures": {"particle": texture, "cloth": texture}})
+        write_json(ASSETS / "models" / "item" / (color + "_curtain.json"), {
+            "parent": "minecraft:item/generated",
+            "textures": {"layer0": "%s:item/%s_curtain" % (ID, color)}})
+        write_json(ASSETS / "items" / (color + "_curtain.json"), {
+            "model": {"type": "minecraft:model", "model": "%s:item/%s_curtain" % (ID, color)}})
+
+
+def write_blockstates():
+    for color in COLORS:
+        parts = []
+
+        def part(when, name, facing):
+            apply = {"model": "%s:block/%s" % (ID, name)}
+            if TURN[facing]:
+                apply["y"] = TURN[facing]
+            parts.append({"when": when, "apply": apply})
+
+        for facing in FACINGS:
+            for hang in HANGS:
+                at = {"facing": facing, "hang": hang}
+                top = dict(at, row="single|top")
+                part(top, "rod_" + hang, facing)
+                part(dict(top, side="single|left"), "rod_end_left_" + hang, facing)
+                part(dict(top, side="single|right"), "rod_end_right_" + hang, facing)
+                # Mientras se mueve, el bloque solo tiene la barra: la tela la dibuja el codigo.
+                still = dict(at, moving="false")
+                for row in ROWS:
+                    part(dict(still, open="false", row=row), "%s/cloth_%s_%s" % (color, row, hang), facing)
+                    for side, where in (("single", "both"), ("left", "left"), ("right", "right")):
+                        part(dict(still, open="true", row=row, side=side),
+                             "%s/gathered_%s_%s_%s" % (color, where, row, hang), facing)
+        write_json(ASSETS / "blockstates" / (color + "_curtain.json"), {"multipart": parts})
+
+
+def write_textures():
+    blocks = ASSETS / "textures" / "block"
+    items = ASSETS / "textures" / "item"
+    blocks.mkdir(parents=True, exist_ok=True)
+    items.mkdir(parents=True, exist_ok=True)
+    rod_texture().save(blocks / "curtain_rod.png", optimize=True)
+    tie_texture().save(blocks / "curtain_tie.png", optimize=True)
+    for color, rgb in COLORS.items():
+        for kind, fold in (("", lambda u: FOLD[u % 4]), ("_gathered", gathered_tone)):
+            for hem in (False, True):
+                name = "%s_curtain%s%s.png" % (color, kind, "_hem" if hem else "")
+                cloth_texture(color, rgb, fold, hem).save(blocks / name, optimize=True)
+        item_texture(rgb).save(items / (color + "_curtain.png"), optimize=True)
+    mod_icon().save(ROOT / "icon.png", optimize=True)
+
+
+# --------------------------------------------------------------------------- bloque
+
+def turned(box, facing):
+    """Gira una caja dibujada para north, en sentido horario visto desde arriba."""
+    x0, y0, z0, x1, y1, z1 = box
+    for _ in range(TURN[facing] // 90):
+        x0, z0, x1, z1 = 16 - z1, x0, 16 - z0, x1
+    return [number(v / 16) for v in (x0, y0, z0, x1, y1, z1)]
+
+
+def outline(hang, opened, row, side):
+    """Lo que se puede senalar: la tela cerrada entera; abierta, solo la barra y lo recogido."""
+    dz = SHIFT[hang]
+    if not opened:
+        return [(0, 0, 12.5 + dz, 16, 16, 16 if hang == "wall" else 15.5 + dz)]
+    low = 1 if row in ("single", "bottom") else 0
+    boxes = []
+    if row in ("single", "top"):
+        boxes.append((0, 12.5, 12.5 + dz, 16, 16, 15.5 + dz))
+    width = NARROW if side == "single" else WIDE
+    if side in ("single", "left"):
+        boxes.append((16 - width, low, 12 + dz, 16, 16, 15.5 + dz))
+    if side in ("single", "right"):
+        boxes.append((0, low, 12 + dz, width, 16, 15.5 + dz))
+    return boxes
+
+
+def shape(hang, opened, moving, row, side):
+    """La forma con la que el juego reparte la luz. Tapa la que llega por una cara del bloque si la
+    cubre entera: cerrada y quieta, la de atras. En medio de un hueco tambien la de delante, porque
+    no se sabe cual de los dos lados es la calle. Si no, la deja pasar."""
+    if opened or moving:
+        return outline(hang, True, row, side)
+    if hang == "wall":
+        return [(0, 0, 12.5, 16, 16, 16)]
+    return [(0, 0, 0, 16, 16, 1), (0, 0, 15, 16, 16, 16)]
+
+
+def shape_table(properties, boxes):
+    """Una tabla de formas: las cajas de cada combinacion de `properties`, giradas hacia su lado."""
+    values = {"facing": FACINGS, "hang": HANGS, "open": FLAGS, "moving": FLAGS, "row": ROWS, "side": SIDES}
+    table = {}
+    for facing, *others in itertools.product(*(values[name] for name in properties)):
+        arguments = [value == "true" if value in FLAGS else value for value in others]
+        table[",".join([facing] + others)] = [turned(box, facing) for box in boxes(*arguments)]
+    return {"properties": properties, "values": table}
+
+
+def write_blocks():
+    shapes = shape_table(["facing", "hang", "open", "moving", "row", "side"], shape)
+    outlines = shape_table(["facing", "hang", "open", "row", "side"], outline)
+    for color in COLORS:
+        block = {
+            "template": "minecraft:%s_wool" % color,
+            "properties": {
+                "hardness": 0.2,
+                "redstone_conductor": False,
+                "push_reaction": "POPPED",
+            },
+            "state_properties": {
+                "facing": {"type": "enum", "values": FACINGS},
+                "hang": {"type": "enum", "values": HANGS},
+                "open": {"type": "boolean"},
+                "moving": {"type": "boolean"},
+                "powered": {"type": "boolean"},
+                "row": {"type": "enum", "values": ROWS},
+                "side": {"type": "enum", "values": SIDES},
+            },
+            "default_state": {"facing": "north", "hang": "wall", "open": "false", "moving": "false",
+                              "powered": "false", "row": "single", "side": "single"},
+            "shapes": shapes,
+            "outline_context_shapes": {"player": outlines},
+            "collision_shapes": {"default": []},
+        }
+        path = DATA / "horizon" / "block" / (color + "_curtain.json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Las tablas de formas son largas: van sin sangrar.
+        path.write_bytes((json.dumps(block, separators=(",", ":")) + "\n").encode("utf-8"))
+
+
+# --------------------------------------------------------------------------- datos
+
+def unlock(recipe, item_name, items):
+    return {
+        "parent": "minecraft:recipes/root",
+        "criteria": {
+            "has_the_recipe": {"conditions": {"recipes": recipe}, "trigger": "minecraft:recipe_unlocked"},
+            item_name: {"conditions": {"items": [{"items": items}]}, "trigger": "minecraft:inventory_changed"},
+        },
+        "requirements": [["has_the_recipe", item_name]],
+        "rewards": {"recipes": [recipe]},
+    }
+
+
+def write_data():
+    names = ["%s:%s_curtain" % (ID, color) for color in COLORS]
+    unlocks = DATA / "advancement" / "recipes" / "decorations"
+    for color, name in zip(COLORS, names):
+        path = color + "_curtain"
+        wool = "minecraft:%s_wool" % color
+        write_json(DATA / "loot_table" / "blocks" / (path + ".json"), {
+            "type": "minecraft:block",
+            "pools": [{"condition": {"type": "minecraft:survives_explosion"},
+                       "entries": [{"type": "minecraft:item", "name": name}], "rolls": 1}],
+            "random_sequence": "%s:blocks/%s" % (ID, path)})
+        write_json(DATA / "recipe" / (path + ".json"), {
+            "type": "minecraft:crafting_shaped", "category": "building", "group": "curtain",
+            "key": {"|": "minecraft:stick", "#": wool},
+            "pattern": ["|||", "###"], "result": {"count": 6, "id": name}})
+        write_json(DATA / "recipe" / ("dye_%s.json" % path), {
+            "type": "minecraft:crafting_shaped", "category": "building", "group": "dyed_curtain",
+            "key": {"#": "#%s:curtains" % ID, "D": "minecraft:%s_dye" % color},
+            "pattern": ["###", "#D#", "###"], "result": {"count": 8, "id": name}})
+        write_json(unlocks / (path + ".json"), unlock(name, "has_wool", wool))
+        write_json(unlocks / ("dye_%s.json" % path),
+                   unlock("%s:dye_%s" % (ID, path), "has_curtain", "#%s:curtains" % ID))
+    for kind in ("block", "item"):
+        write_json(DATA / "tags" / kind / "curtains.json", {"values": names})
+    # Las tijeras las quitan tan deprisa como la lana.
+    write_json(ROOT / "data" / "minecraft" / "tags" / "block" / "shears_major_breaking_speed.json",
+               {"values": ["#%s:curtains" % ID]})
+    write_json(DATA / "horizon" / "creative_tab" / "cortinas.json", {
+        "title": "itemGroup.%s.cortinas" % ID, "icon": "%s:red_curtain" % ID, "items": names})
+
+
+# --------------------------------------------------------------------------- textos y sonidos
+
+ENGLISH = ["White", "Orange", "Magenta", "Light Blue", "Yellow", "Lime", "Pink", "Gray", "Light Gray", "Cyan",
+           "Purple", "Blue", "Brown", "Green", "Red", "Black"]
+SPANISH = ["blanca", "naranja", "magenta", "azul claro", "amarilla", "verde lima", "rosa", "gris", "gris claro",
+           "cian", "morada", "azul", "marrón", "verde", "roja", "negra"]
+# Cada variante nombra los colores como los nombra el juego en ese idioma.
+VARIANTS = {
+    "es_es": {},
+    "es_mx": {"brown": "café"},
+    "es_ar": {"light_blue": "celeste", "purple": "violeta"},
+    "es_cl": {"light_blue": "celeste", "pink": "rosada", "brown": "café"},
+    "es_ec": {"magenta": "fucsia", "light_blue": "celeste", "pink": "rosada", "cyan": "turquesa", "brown": "café"},
+    "es_uy": {"light_blue": "celeste", "purple": "violeta"},
+    "es_ve": {"light_blue": "azul cielo", "lime": "verde limón", "cyan": "turquesa"},
+}
+
+
+def write_texts():
+    def lang(code, title, block, opens, closes):
+        texts = {"itemGroup.%s.cortinas" % ID: title}
+        texts.update(("block.%s.%s_curtain" % (ID, color), block(color, i)) for i, color in enumerate(COLORS))
+        texts["subtitles.%s.curtain.open" % ID] = opens
+        texts["subtitles.%s.curtain.close" % ID] = closes
+        write_json(ASSETS / "lang" / (code + ".json"), texts)
+
+    lang("en_us", "Curtains", lambda _, i: ENGLISH[i] + " Curtain", "Curtain opens", "Curtain closes")
+    for code, changes in VARIANTS.items():
+        lang(code, "Cortinas", lambda color, i, c=changes: "Cortina " + c.get(color, SPANISH[i]),
+             "Se abre una cortina", "Se cierra una cortina")
+    # El roce de tela del juego, nombrado (no copiado) y con subtitulo propio.
+    rustle = "minecraft:item.armor.equip_leather"
+    write_json(ASSETS / "sounds.json", {
+        "block.curtain.open": {"subtitle": "subtitles.%s.curtain.open" % ID,
+                               "sounds": [{"name": rustle, "type": "event"}]},
+        "block.curtain.close": {"subtitle": "subtitles.%s.curtain.close" % ID,
+                                "sounds": [{"name": rustle, "type": "event"}]}})
+
+
+def main():
+    for folder in (ROOT / "assets", ROOT / "data"):
+        if folder.exists():
+            shutil.rmtree(folder)
+    write_textures()
+    write_models()
+    write_blockstates()
+    write_blocks()
+    write_data()
+    write_texts()
+    files = [p for folder in ("assets", "data") for p in (ROOT / folder).rglob("*") if p.is_file()]
+    print("%d archivos, %d KiB" % (len(files), sum(p.stat().st_size for p in files) // 1024))
+
+
+if __name__ == "__main__":
+    main()

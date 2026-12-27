@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "group": "curtain",
+  "key": {
+    "|": "minecraft:stick",
+    "#": "minecraft:orange_wool"
+  },
+  "pattern": [
+    "|||",
+    "###"
+  ],
+  "result": {
+    "count": 6,
+    "id": "cortinas:orange_curtain"
+  }
+}

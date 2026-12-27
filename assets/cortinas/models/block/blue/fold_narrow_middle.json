@@ -1,0 +1,7 @@
+{
+  "parent": "cortinas:block/template/fold_narrow_middle",
+  "textures": {
+    "particle": "cortinas:block/blue_curtain_gathered",
+    "cloth": "cortinas:block/blue_curtain_gathered"
+  }
+}

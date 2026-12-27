@@ -1,0 +1,2006 @@
+{
+  "multipart": [
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "row": "single|top"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "row": "single|top",
+        "side": "single|left"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_left_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "row": "single|top",
+        "side": "single|right"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_right_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_single_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_single_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_single_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_single_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "top"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_top_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_top_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_top_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_top_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "middle"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_middle_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_middle_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_middle_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_middle_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "bottom"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_bottom_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_bottom_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_bottom_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_bottom_wall"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "row": "single|top"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "row": "single|top",
+        "side": "single|left"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_left_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "row": "single|top",
+        "side": "single|right"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_right_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_single_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_single_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_single_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_single_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "top"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_top_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_top_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_top_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_top_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "middle"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_middle_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_middle_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_middle_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_middle_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "bottom"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_bottom_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_bottom_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_bottom_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_bottom_center"
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "row": "single|top"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "row": "single|top",
+        "side": "single|left"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_left_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "row": "single|top",
+        "side": "single|right"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_right_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_single_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_single_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_single_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_single_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "top"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_top_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_top_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_top_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_top_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "middle"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_middle_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_middle_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_middle_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_middle_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "bottom"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_bottom_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_bottom_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_bottom_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_bottom_wall",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "row": "single|top"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "row": "single|top",
+        "side": "single|left"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_left_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "row": "single|top",
+        "side": "single|right"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_right_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_single_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_single_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_single_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_single_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "top"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_top_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_top_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_top_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_top_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "middle"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_middle_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_middle_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_middle_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_middle_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "bottom"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_bottom_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_bottom_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_bottom_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_bottom_center",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "row": "single|top"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "row": "single|top",
+        "side": "single|left"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_left_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "row": "single|top",
+        "side": "single|right"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_right_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_single_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_single_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_single_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_single_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "top"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_top_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_top_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_top_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_top_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "middle"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_middle_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_middle_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_middle_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_middle_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "bottom"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_bottom_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_bottom_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_bottom_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_bottom_wall",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "row": "single|top"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "row": "single|top",
+        "side": "single|left"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_left_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "row": "single|top",
+        "side": "single|right"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_right_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_single_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_single_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_single_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_single_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "top"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_top_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_top_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_top_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_top_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "middle"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_middle_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_middle_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_middle_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_middle_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "bottom"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_bottom_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_bottom_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_bottom_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_bottom_center",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "row": "single|top"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "row": "single|top",
+        "side": "single|left"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_left_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "row": "single|top",
+        "side": "single|right"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_right_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_single_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_single_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_single_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_single_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "top"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_top_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_top_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_top_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_top_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "middle"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_middle_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_middle_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_middle_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_middle_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "false",
+        "row": "bottom"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_bottom_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_bottom_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_bottom_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "wall",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_bottom_wall",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "row": "single|top"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "row": "single|top",
+        "side": "single|left"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_left_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "row": "single|top",
+        "side": "single|right"
+      },
+      "apply": {
+        "model": "cortinas:block/rod_end_right_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_single_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_single_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_single_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "single",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_single_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "top"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_top_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_top_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_top_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "top",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_top_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "middle"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_middle_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_middle_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_middle_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "middle",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_middle_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "false",
+        "row": "bottom"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/cloth_bottom_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "single"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_both_bottom_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "left"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_left_bottom_center",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hang": "center",
+        "moving": "false",
+        "open": "true",
+        "row": "bottom",
+        "side": "right"
+      },
+      "apply": {
+        "model": "cortinas:block/cyan/gathered_right_bottom_center",
+        "y": 270
+      }
+    }
+  ]
+}

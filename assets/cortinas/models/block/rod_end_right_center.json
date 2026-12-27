@@ -1,0 +1,77 @@
+{
+  "ambientocclusion": false,
+  "textures": {
+    "particle": "cortinas:block/curtain_rod",
+    "rod": "cortinas:block/curtain_rod"
+  },
+  "elements": [
+    {
+      "from": [
+        -1.5,
+        12.5,
+        6.5
+      ],
+      "to": [
+        0,
+        15.5,
+        9.5
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            8,
+            3,
+            11
+          ],
+          "texture": "#rod"
+        },
+        "south": {
+          "uv": [
+            0,
+            8,
+            3,
+            11
+          ],
+          "texture": "#rod"
+        },
+        "west": {
+          "uv": [
+            0,
+            8,
+            3,
+            11
+          ],
+          "texture": "#rod"
+        },
+        "east": {
+          "uv": [
+            0,
+            8,
+            3,
+            11
+          ],
+          "texture": "#rod"
+        },
+        "up": {
+          "uv": [
+            0,
+            8,
+            3,
+            11
+          ],
+          "texture": "#rod"
+        },
+        "down": {
+          "uv": [
+            0,
+            8,
+            3,
+            11
+          ],
+          "texture": "#rod"
+        }
+      }
+    }
+  ]
+}

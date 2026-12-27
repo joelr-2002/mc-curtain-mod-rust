@@ -1,0 +1,22 @@
+{
+  "title": "itemGroup.cortinas.cortinas",
+  "icon": "cortinas:red_curtain",
+  "items": [
+    "cortinas:white_curtain",
+    "cortinas:orange_curtain",
+    "cortinas:magenta_curtain",
+    "cortinas:light_blue_curtain",
+    "cortinas:yellow_curtain",
+    "cortinas:lime_curtain",
+    "cortinas:pink_curtain",
+    "cortinas:gray_curtain",
+    "cortinas:light_gray_curtain",
+    "cortinas:cyan_curtain",
+    "cortinas:purple_curtain",
+    "cortinas:blue_curtain",
+    "cortinas:brown_curtain",
+    "cortinas:green_curtain",
+    "cortinas:red_curtain",
+    "cortinas:black_curtain"
+  ]
+}

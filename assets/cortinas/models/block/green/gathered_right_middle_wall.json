@@ -1,0 +1,8 @@
+{
+  "parent": "cortinas:block/template/gathered_right_middle_wall",
+  "textures": {
+    "particle": "cortinas:block/green_curtain_gathered",
+    "cloth": "cortinas:block/green_curtain_gathered",
+    "tie": "cortinas:block/curtain_tie"
+  }
+}

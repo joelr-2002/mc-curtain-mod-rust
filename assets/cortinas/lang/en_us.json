@@ -1,0 +1,21 @@
+{
+  "itemGroup.cortinas.cortinas": "Curtains",
+  "block.cortinas.white_curtain": "White Curtain",
+  "block.cortinas.orange_curtain": "Orange Curtain",
+  "block.cortinas.magenta_curtain": "Magenta Curtain",
+  "block.cortinas.light_blue_curtain": "Light Blue Curtain",
+  "block.cortinas.yellow_curtain": "Yellow Curtain",
+  "block.cortinas.lime_curtain": "Lime Curtain",
+  "block.cortinas.pink_curtain": "Pink Curtain",
+  "block.cortinas.gray_curtain": "Gray Curtain",
+  "block.cortinas.light_gray_curtain": "Light Gray Curtain",
+  "block.cortinas.cyan_curtain": "Cyan Curtain",
+  "block.cortinas.purple_curtain": "Purple Curtain",
+  "block.cortinas.blue_curtain": "Blue Curtain",
+  "block.cortinas.brown_curtain": "Brown Curtain",
+  "block.cortinas.green_curtain": "Green Curtain",
+  "block.cortinas.red_curtain": "Red Curtain",
+  "block.cortinas.black_curtain": "Black Curtain",
+  "subtitles.cortinas.curtain.open": "Curtain opens",
+  "subtitles.cortinas.curtain.close": "Curtain closes"
+}

@@ -1,0 +1,8 @@
+{
+  "parent": "cortinas:block/template/gathered_both_bottom_center",
+  "textures": {
+    "particle": "cortinas:block/orange_curtain_gathered_hem",
+    "cloth": "cortinas:block/orange_curtain_gathered_hem",
+    "tie": "cortinas:block/curtain_tie"
+  }
+}

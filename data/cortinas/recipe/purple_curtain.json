@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "group": "curtain",
+  "key": {
+    "|": "minecraft:stick",
+    "#": "minecraft:purple_wool"
+  },
+  "pattern": [
+    "|||",
+    "###"
+  ],
+  "result": {
+    "count": 6,
+    "id": "cortinas:purple_curtain"
+  }
+}

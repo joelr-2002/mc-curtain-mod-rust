@@ -1,0 +1,20 @@
+{
+  "block.curtain.open": {
+    "subtitle": "subtitles.cortinas.curtain.open",
+    "sounds": [
+      {
+        "name": "minecraft:item.armor.equip_leather",
+        "type": "event"
+      }
+    ]
+  },
+  "block.curtain.close": {
+    "subtitle": "subtitles.cortinas.curtain.close",
+    "sounds": [
+      {
+        "name": "minecraft:item.armor.equip_leather",
+        "type": "event"
+      }
+    ]
+  }
+}
