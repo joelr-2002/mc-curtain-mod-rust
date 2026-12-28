@@ -145,9 +145,6 @@ pub struct Curtain {
 }
 
 impl Curtain {
-    /// Los valores de la propiedad `row`.
-    pub const ROWS: [&'static str; 4] = ["single", "top", "middle", "bottom"];
-
     /// Las propiedades del estado del bloque, con el nombre que tienen en su JSON.
     pub fn properties(self) -> [(&'static str, &'static str); 7] {
         [

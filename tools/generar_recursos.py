@@ -339,15 +339,6 @@ def gathered(row, dz, where):
     return tied(row, dz, where == "left", WIDE)
 
 
-# La tela en movimiento: `src/motion.rs` coloca estos trozos en cada fotograma. Van de x = 0 hacia
-# la derecha, como los de una cortina de pared.
-SLIDING = {
-    "half": lambda row: strips(row, 0, 4),
-    "fold_narrow": lambda row: bundle(row, 0, False, NARROW),
-    "fold_wide": lambda row: bundle(row, 0, False, WIDE),
-}
-
-
 def rod(dz, ahead):
     faces = ["north", "south", "up", "down"]
     front = {"north": [0, 0, 16, 2], "south": [0, 0, 16, 2], "up": [0, 2, 16, 4], "down": [0, 4, 16, 6]}
@@ -387,9 +378,6 @@ def write_models():
             for where in ("left", "right", "both"):
                 write_json(blocks / "template" / ("gathered_%s_%s_%s.json" % (where, row, hang)),
                            model(gathered(row, dz, where)))
-    for name, elements in SLIDING.items():
-        for row in ROWS:
-            write_json(blocks / "template" / ("%s_%s.json" % (name, row)), model(elements(row)))
     for color in COLORS:
         def cloth(kind, row):
             hem = "_hem" if row in ("single", "bottom") else ""
@@ -406,12 +394,7 @@ def write_models():
                     write_json(blocks / color / ("gathered_%s_%s_%s.json" % (where, row, hang)), {
                         "parent": "%s:block/template/gathered_%s_%s_%s" % (ID, where, row, hang),
                         "textures": {"particle": folded, "cloth": folded, "tie": ID + ":block/curtain_tie"}})
-        for name in SLIDING:
-            for row in ROWS:
-                texture = cloth("" if name == "half" else "_gathered", row)
-                write_json(blocks / color / ("%s_%s.json" % (name, row)), {
-                    "parent": "%s:block/template/%s_%s" % (ID, name, row),
-                    "textures": {"particle": texture, "cloth": texture}})
+        write_json(blocks / color / "crumbs.json", {"textures": {"particle": cloth("", "single")}, "elements": []})
         write_json(ASSETS / "models" / "item" / (color + "_curtain.json"), {
             "parent": "minecraft:item/generated",
             "textures": {"layer0": "%s:item/%s_curtain" % (ID, color)}})
@@ -421,7 +404,8 @@ def write_models():
 
 def write_blockstates():
     for color in COLORS:
-        parts = []
+        # Nada que ver: de aqui salen los trozos de tela que saltan al romperla.
+        parts = [{"apply": {"model": "%s:block/%s/crumbs" % (ID, color)}}]
 
         def part(when, name, facing):
             apply = {"model": "%s:block/%s" % (ID, name)}
@@ -436,7 +420,7 @@ def write_blockstates():
                 part(top, "rod_" + hang, facing)
                 part(dict(top, side="single|left"), "rod_end_left_" + hang, facing)
                 part(dict(top, side="single|right"), "rod_end_right_" + hang, facing)
-                # Mientras se mueve, el bloque solo tiene la barra: la tela la dibuja el codigo.
+                # Con la tela suelta, el bloque solo tiene la barra: el resto lo dibuja `src/draw.rs`.
                 still = dict(at, moving="false")
                 for row in ROWS:
                     part(dict(still, open="false", row=row), "%s/cloth_%s_%s" % (color, row, hang), facing)
@@ -489,11 +473,11 @@ def outline(hang, opened, row, side):
     return boxes
 
 
-def shape(hang, opened, moving, row, side):
+def shape(hang, opened, row, side):
     """La forma con la que el juego reparte la luz. Tapa la que llega por una cara del bloque si la
-    cubre entera: cerrada y quieta, la de atras. En medio de un hueco tambien la de delante, porque
-    no se sabe cual de los dos lados es la calle. Si no, la deja pasar."""
-    if opened or moving:
+    cubre entera: cerrada, la de atras. En medio de un hueco tambien la de delante, porque no se sabe
+    cual de los dos lados es la calle. Abierta, la deja pasar."""
+    if opened:
         return outline(hang, True, row, side)
     if hang == "wall":
         return [(0, 0, 12.5, 16, 16, 16)]
@@ -502,7 +486,7 @@ def shape(hang, opened, moving, row, side):
 
 def shape_table(properties, boxes):
     """Una tabla de formas: las cajas de cada combinacion de `properties`, giradas hacia su lado."""
-    values = {"facing": FACINGS, "hang": HANGS, "open": FLAGS, "moving": FLAGS, "row": ROWS, "side": SIDES}
+    values = {"facing": FACINGS, "hang": HANGS, "open": FLAGS, "row": ROWS, "side": SIDES}
     table = {}
     for facing, *others in itertools.product(*(values[name] for name in properties)):
         arguments = [value == "true" if value in FLAGS else value for value in others]
@@ -511,8 +495,8 @@ def shape_table(properties, boxes):
 
 
 def write_blocks():
-    shapes = shape_table(["facing", "hang", "open", "moving", "row", "side"], shape)
-    outlines = shape_table(["facing", "hang", "open", "row", "side"], outline)
+    properties = ["facing", "hang", "open", "row", "side"]
+    shapes, outlines = shape_table(properties, shape), shape_table(properties, outline)
     for color in COLORS:
         block = {
             "template": "minecraft:%s_wool" % color,

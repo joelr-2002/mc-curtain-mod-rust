@@ -1,26 +1,34 @@
 //! Cortinas para ventanas y puertas. Aquí solo se habla con el juego: qué piezas forman una
-//! cortina, cómo se coloca y qué mueve un clic se decide en `curtain.rs`, y cómo se desliza la
-//! tela en la pantalla, en `motion.rs`.
+//! cortina, cómo se coloca y qué mueve un clic se decide en `curtain.rs`.
+//!
+//! La tela que se mueve la dibuja `draw.rs`, con la forma que dan `motion.rs` (cómo se corre),
+//! `touch.rs` (cómo se aparta al paso de los jugadores) y `wind.rs` a los trozos de `cloth.rs`. Qué
+//! cortinas la tienen suelta lo decide el servidor, en `wake.rs`.
 //!
 //! Los bloques se declaran en `data/cortinas/horizon/block/`, que escribe
 //! `tools/generar_recursos.py`.
+mod cloth;
 mod curtain;
+mod draw;
 mod motion;
+mod touch;
+mod wake;
+mod wind;
 
 use curtain::{Curtain, Facing, Placement, Pos, World};
+use draw::{ClothPart, View};
 use mod_api::{
     self, BlockClick, BlockFace, BlockKey, BlockMetadata, BlockPart, BlockPos, BlockState, BlockStates,
-    BlockUpdateFlags, CanBeConnectedToEvent, ClientBlockChangedEvent, ClientHost, ClientLevelUnloadEvent, Direction,
-    FireOddsEvent, Flow, Hooks, Host, HostBlockStates, HostSide, Identifier, InteractionResult, IsPathfindableEvent,
-    LevelHost, LevelRef, LevelTicksHost, LevelWriteHost, LightCoords, LightLayer, MirrorEvent, ModelBakingCompletedEvent,
-    ModelInstance, ModelRef, NeighborChangedV2Event, OnPlaceEvent, Overlay, PathComputationType, PlacementSource,
-    Registrar, RegistrationContext, RotateEvent, ServerHost, SetPlacedByEvent, SoundSource, StandaloneModelsEvent,
-    StateForPlacementEvent, StructureMirror, StructureRotation, SubmitCustomGeometryEvent, TickBlockEvent,
-    UpdateShapeEvent, UseItemOnBlockEvent, UsePhase, WorldgenHost,
+    BlockUpdateFlags, CanBeConnectedToEvent, ClientBlockChangedEvent, ClientHost, ClientLevelUnloadEvent,
+    ClientTickPostEvent, Direction, FireOddsEvent, Flow, Hooks, Host, HostBlockStates, HostSide, InteractionResult,
+    IsPathfindableEvent, LevelHost, LevelRef, LevelTicksHost, LevelWriteHost, LightLayer, MirrorEvent,
+    NeighborChangedV2Event, OnPlaceEvent, PathComputationType, PlacementSource, Registrar, RegistrationContext,
+    RotateEvent, ServerHost, ServerStoppedEvent, ServerTickEvent, ServerTickPhase, SetPlacedByEvent, SoundSource,
+    StateForPlacementEvent, StructureMirror, StructureRotation, TickBlockEvent, UpdateShapeEvent, UseItemOnBlockEvent,
+    UsePhase, WorldgenHost,
 };
-use motion::{Drawn, Model, Stage};
-use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use wake::Wake;
 
 const COLORS: [&str; 16] = [
     "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple",
@@ -31,99 +39,57 @@ const COLORS: [&str; 16] = [
 struct Mod {
     /// El bloque de cada color.
     blocks: OnceLock<[BlockKey; 16]>,
-    /// Los modelos de la tela en movimiento, ya cargados.
-    models: Mutex<BTreeMap<Model, ModelRef>>,
-    /// Las cortinas que se mueven en la pantalla de este jugador.
-    stage: Mutex<Stage>,
-}
-
-impl Mod {
-    /// El número del color de `block`; `None` si no es una cortina.
-    fn color(&self, block: BlockKey) -> Option<usize> {
-        self.blocks.get()?.iter().position(|own| *own == block)
-    }
+    /// Las cortinas en la pantalla de este jugador.
+    view: Arc<Mutex<View>>,
+    /// Las que tienen la tela suelta, en el servidor.
+    wake: Arc<Mutex<Wake>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn model_id(model: Model) -> String {
-    format!("cortinas:block/{}/{}", COLORS[model.color], model.name())
-}
-
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
     fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
         let air = registrar.block_key("minecraft:air");
-        let blocks = COLORS.map(|color| registrar.block_key(&format!("cortinas:{color}_curtain")));
+        let player = registrar.entity_type_key("minecraft:player");
+        let names = COLORS.map(|color| format!("{color}_curtain"));
+        let blocks = names.each_ref().map(|name| registrar.block_key(&format!("cortinas:{name}")));
         for block in blocks {
-            registrar.block_part(block, CurtainPart { air });
+            registrar.block_part(block, CurtainPart { air, wake: self.wake.clone() });
         }
+        let cloth = registrar.block_entity_type("cloth").blocks(&names.each_ref().map(String::as_str)).build();
+        let part = ClothPart { view: self.view.clone(), player };
+        registrar.block_entity_part(&cloth, part).expect("el tipo es de este mod");
         let _ = self.blocks.set(blocks);
     }
 
-    /// Los de la tela en movimiento: ningún bloque los usa, así que hay que pedirlos.
-    fn standalone_models(&self, _: &RegistrationContext, event: &mut StandaloneModelsEvent<'_>) {
-        event.models.extend(Model::all(COLORS.len()).map(model_id));
-    }
-
-    fn model_baking_completed(&self, host: &mut dyn ClientHost, _: &mut ModelBakingCompletedEvent) {
-        let assets = host.render_assets();
-        let loaded = Model::all(COLORS.len()).filter_map(|model| {
-            let id = Identifier::parse(&model_id(model)).ok()?;
-            Some((model, assets.model(&id).ok()?))
-        });
-        *lock(&self.models) = loaded.collect();
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+        lock(&self.view).keep_models(host);
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
-        let (old, new) = (self.color(event.old.block()), self.color(event.new.block()));
-        if let Some(color) = new.or(old) {
-            let facts = host.block_states();
-            let (old, new) = (read(&facts, event.old), read(&facts, event.new));
-            lock(&self.stage).change(cell(event.pos), color, old, new);
+        let facts = host.block_states();
+        let (old, new) = (read(&facts, event.old), read(&facts, event.new));
+        if (old, new) != (None, None) {
+            let clock = host.clock().map_or(0.0, |clock| clock.game_time as f64);
+            lock(&self.view).stage.change(cell(event.pos), clock, old, new);
         }
     }
 
     fn client_level_unload(&self, _: &mut dyn ClientHost, _: &mut ClientLevelUnloadEvent<'_>) {
-        *lock(&self.stage) = Stage::default();
+        lock(&self.view).leave();
     }
 
-    fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
-        let now = event.view.game_time as f64 + f64::from(event.view.partial_tick);
-        let cloth = lock(&self.stage).frame(now);
-        let (Some(first), Some(level)) = (cloth.first(), host.client_session().client_level()) else {
-            return;
-        };
-        let light_at = |pos| {
-            let read = |layer| level.brightness(host, layer, pos).and_then(|light| u8::try_from(light).ok());
-            Some([read(LightLayer::Block)?, read(LightLayer::Sky)?])
-        };
-        let camera = event.view.camera;
-        let light_of = |drawn: &Drawn| {
-            let [block, sky] = drawn.light(camera, light_at)?;
-            LightCoords::new(block, sky)
-        };
-        // Los trozos de una misma pieza van seguidos y tienen la misma luz.
-        let (mut pos, mut light) = (first.pos, light_of(first));
-        let mut batches: BTreeMap<Model, Vec<ModelInstance>> = BTreeMap::new();
-        for drawn in &cloth {
-            if drawn.pos != pos {
-                (pos, light) = (drawn.pos, light_of(drawn));
-            }
-            let Some(light) = light else { continue };
-            let origin = pos.map(f64::from);
-            let instance = ModelInstance::new(origin, drawn.transform, u32::MAX, light, Overlay::NONE);
-            batches.entry(drawn.model).or_default().push(instance);
+    fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
+        if let (ServerTickPhase::ServerTickEnd { .. }, Some(blocks)) = (&event.phase, self.blocks.get()) {
+            wake::look(&self.wake, host, blocks);
         }
-        let models = lock(&self.models);
-        for (model, instances) in &batches {
-            if let Some(model) = models.get(model) {
-                // Si no se pudiera dibujar, la tela aparecería de golpe al acabar.
-                let _ = event.draw.draw_model_instances(*model, instances);
-            }
-        }
+    }
+
+    fn server_stopped(&self, _: &mut dyn ServerHost, _: &mut ServerStoppedEvent) {
+        *lock(&self.wake) = Wake::default();
     }
 
     /// Un clic en cualquier bloque, en el cliente y en el servidor. Se atiende aquí y no en la
@@ -147,6 +113,7 @@ impl Hooks for Mod {
 /// Lo que cada bloque de cortina responde al juego.
 struct CurtainPart {
     air: BlockKey,
+    wake: Arc<Mutex<Wake>>,
 }
 
 #[mod_api::horizon_part]
@@ -191,9 +158,15 @@ impl BlockPart for CurtainPart {
         }
     }
 
-    /// Una pieza que empieza a moverse, por un clic, por la redstone o por un comando.
+    /// Una pieza que empieza a abrirse o a cerrarse, por un clic, por la redstone o por un comando. Si
+    /// solo se le suelta la tela a una cerrada, no hay nada que acabar.
     fn on_place(&self, level: &mut dyn LevelWriteHost, event: &mut OnPlaceEvent) -> Flow {
-        if read(&level.block_states(), event.state).is_some_and(|piece| piece.moving) {
+        let starts = {
+            let facts = level.block_states();
+            let old = read(&facts, event.old);
+            read(&facts, event.state).is_some_and(|new| new.moving && old.is_none_or(|old| old.open != new.open))
+        };
+        if starts {
             level.schedule_block_tick(cell(event.pos), event.state.block(), motion::TICKS);
         }
         Flow::Continue
@@ -202,13 +175,22 @@ impl BlockPart for CurtainPart {
     /// La tela ya ha llegado. Aquí sí se avisa a los bloques de alrededor: los observadores la oyen
     /// y los paneles que se pegaron a ella con una versión anterior del mod se sueltan.
     fn tick_block(&self, level: &mut dyn LevelWriteHost, event: &mut TickBlockEvent) -> Flow {
+        let pos = cell(event.pos);
         let still = {
             let facts = level.block_states();
             let piece = read(&facts, event.state).filter(|piece| piece.moving);
             piece.and_then(|piece| write(&facts, event.state, Curtain { moving: false, ..piece }))
         };
-        if let Some(state) = still {
-            level.set_block(cell(event.pos), state, BlockUpdateFlags::CLIENTS);
+        let Some(state) = still else {
+            return Flow::Cancel;
+        };
+        level.set_block(pos, state, BlockUpdateFlags::CLIENTS);
+        // Si se ha cerrado cerca de alguien, la tela se queda suelta: los jugadores no notan nada.
+        if lock(&self.wake).is_near(event.dimension.key().id(), pos) {
+            let mut level = Written(level);
+            if let Some(piece) = level.piece(pos).filter(|piece| !piece.open) {
+                level.change(pos, Curtain { moving: true, ..piece });
+            }
         }
         Flow::Cancel
     }
@@ -395,6 +377,13 @@ impl Look for Shown<'_> {
     }
     fn state(&self, pos: Pos) -> Option<BlockState> {
         self.level.block_state(self.host, pos)
+    }
+}
+
+impl Shown<'_> {
+    /// La luz del bloque de `pos`, de 0 a 15.
+    fn light(&self, layer: LightLayer, pos: Pos) -> u32 {
+        self.level.brightness(self.host, layer, pos).and_then(|light| u32::try_from(light).ok()).unwrap_or(0)
     }
 }
 

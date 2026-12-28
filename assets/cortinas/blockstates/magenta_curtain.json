@@ -1,6 +1,11 @@
 {
   "multipart": [
     {
+      "apply": {
+        "model": "cortinas:block/magenta/crumbs"
+      }
+    },
+    {
       "when": {
         "facing": "north",
         "hang": "wall",

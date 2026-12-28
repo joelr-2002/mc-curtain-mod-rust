@@ -1,11 +1,14 @@
-//! Cómo se desliza la tela mientras una cortina se abre o se cierra, sin el juego detrás.
+//! Cómo se mueve la tela en la pantalla de un jugador, sin el juego detrás.
 //!
-//! El bloque de una pieza en movimiento solo tiene la barra. La tela se dibuja aparte en cada
-//! fotograma: medias piezas que se estrechan hacia su lado como un acordeón y, en cada extremo,
-//! el montón de tela recogida, que crece. Al empezar y al acabar coincide con la del bloque.
+//! El bloque de una pieza en movimiento solo tiene la barra: la tela se dibuja aparte en cada
+//! fotograma, y [`Stage`] dice cómo queda. Se corre al abrir y al cerrar, se aparta al paso de los
+//! jugadores y se balancea con el viento. En reposo coincide con la del bloque.
 
-use crate::curtain::{Curtain, Edge, Facing, Hang, Pos};
-use std::collections::BTreeMap;
+use crate::cloth::{self, Drape, EDGES, Fold, Pose, ROD, Sheet};
+use crate::curtain::{self, Curtain, Edge, Hang, Pos, World};
+use crate::touch::{self, Gap, Plane, Row, Touch, Walker};
+use crate::wind::{self, Around, Exposure, Wind};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Lo que tarda en abrirse o en cerrarse, en ticks.
 pub const TICKS: i32 = 10;
@@ -13,322 +16,679 @@ pub const TICKS: i32 = 10;
 /// Lo que se sigue dibujando con el bloque ya quieto, mientras el juego rehace su malla.
 const LINGER: f64 = 3.0;
 
-/// Lo que ocupa la tela recogida, en píxeles: menos si comparte la pieza con la del otro lado.
-const NARROW: f32 = 3.0;
-const WIDE: f32 = 5.0;
+/// Cada cuánto se vuelve a mirar si a una cortina le da el aire, en ticks, y lo que tarda en notarse.
+const LOOK: f64 = 40.0;
+const EASE: f32 = 20.0;
 
-/// Lo que se estira cada trozo sobre el siguiente. El juego redondea por separado las esquinas de
-/// cada uno, y sin esto se vería alguna rendija entre ellos.
-const OVERLAP: f32 = 0.0005;
+/// Las piezas de las que se recuerda el sitio, como mucho.
+const REMEMBERED: usize = 8192;
 
-/// Un trozo de tela con modelo propio.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Patch {
-    /// Media pieza de tela extendida.
-    Half,
-    /// Tela recogida en un extremo.
-    FoldNarrow,
-    FoldWide,
-}
 
-/// El modelo de un trozo de tela.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Model {
-    /// El número del color.
-    pub color: usize,
-    pub patch: Patch,
-    pub row: &'static str,
-}
 
-impl Model {
-    /// Todos los de `colors` colores.
-    pub fn all(colors: usize) -> impl Iterator<Item = Self> {
-        let patches = [Patch::Half, Patch::FoldNarrow, Patch::FoldWide];
-        (0..colors).flat_map(move |color| {
-            patches.into_iter().flat_map(move |patch| Curtain::ROWS.map(|row| Self { color, patch, row }))
-        })
-    }
-
-    /// El nombre de su archivo, sin la carpeta de su color.
-    pub fn name(self) -> String {
-        let patch = match self.patch {
-            Patch::Half => "half",
-            Patch::FoldNarrow => "fold_narrow",
-            Patch::FoldWide => "fold_wide",
-        };
-        format!("{patch}_{}", self.row)
-    }
-}
-
-/// Un trozo de tela colocado en un fotograma.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Drawn {
-    pub pos: Pos,
-    piece: Curtain,
-    /// Si el bloque ya está cerrado y quieto, y solo falta que se vea su malla.
-    shut: bool,
-    pub model: Model,
-    /// Matriz de 3 x 4 por filas, en bloques y respecto a `pos`.
-    pub transform: [f32; 12],
-}
-
-impl Drawn {
-    /// La luz que recibe, de bloques y del cielo, vista desde `camera`. `at` da la que hay en un
-    /// bloque.
-    pub fn light(&self, camera: [f64; 3], at: impl Fn(Pos) -> Option<[u8; 2]>) -> Option<[u8; 2]> {
-        let own = at(self.pos)?;
-        if self.piece.hang == Hang::Wall {
-            return Some(own);
-        }
-        // Cerrada en medio de un hueco, dentro de su bloque no hay luz: cada cara tiene la de su
-        // lado, como en el modelo del bloque. Mientras se mueve, la que le llega de los dos.
-        let ahead: f64 =
-            (0..3).map(|n| (camera[n] - f64::from(self.pos[n]) - 0.5) * f64::from(self.piece.facing.normal()[n])).sum();
-        let side = if ahead > 0.0 { self.piece.facing } else { self.piece.facing.opposite() };
-        let beside = at(side.step(self.pos))?;
-        Some(if self.shut { beside } else { [0, 1].map(|n| own[n].max(beside[n].saturating_sub(1))) })
-    }
-}
-
-/// Una pieza en movimiento.
+/// Una pieza que se abre o se cierra.
 #[derive(Clone, Copy, Debug)]
 struct Slide {
-    color: usize,
-    piece: Curtain,
-    /// Lo abierta que estaba al empezar, de 0 a 1.
+    /// Lo abierta que estaba al empezar y lo que va a estar, de 0 a 1.
     from: f32,
+    to: f32,
     start: f64,
     end: f64,
-    /// Desde cuándo está quieto el bloque.
-    settled: Option<f64>,
-    /// Piezas que tiene a la izquierda en su fila, y las que hay en total.
-    left: i32,
-    width: i32,
 }
 
 impl Slide {
-    /// Lo abierta que está, de 0 a 1; arranca y frena con suavidad.
+    /// Lo abierta que está; arranca y frena con suavidad.
     fn openness(&self, now: f64) -> f32 {
-        let time = ((now - self.start) / (self.end - self.start)).clamp(0.0, 1.0) as f32;
-        let to = if self.piece.open { 1.0 } else { 0.0 };
-        self.from + (to - self.from) * time * time * (3.0 - 2.0 * time)
+        let time = ((now - self.start) / (self.end - self.start)) as f32;
+        self.from + (self.to - self.from) * touch::smooth(time)
     }
+}
 
-    fn over(&self, now: f64) -> bool {
-        now >= self.end && self.settled.is_some_and(|since| now >= since + LINGER)
-    }
+/// El sitio de una pieza en su cortina.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    piece: Curtain,
+    /// El número de la cortina.
+    whole: u32,
+    /// Las piezas que tiene en su fila a la izquierda y a la derecha, y en su columna por encima.
+    left: i32,
+    right: i32,
+    above: i32,
+}
+
+/// Una cortina entera.
+#[derive(Debug)]
+struct Whole {
+    pieces: Vec<Pos>,
+    exposure: Exposure,
+    /// Lo que ya se nota el viento, de 0 a 1.
+    wind: f32,
+    /// Cuándo se miró por última vez.
+    looked: f64,
+    /// Si falta alguna pieza por cargar o ha cambiado algo: hay que medirla otra vez.
+    partial: bool,
+    changed: bool,
+}
+
+/// Lo que hace falta saber de un fotograma.
+#[derive(Clone, Copy, Debug)]
+pub struct Moment {
+    /// La hora de las animaciones, en ticks. Se para con el juego y nunca vuelve atrás.
+    pub time: f64,
+    /// La hora del mundo, en ticks.
+    pub now: f64,
+    pub camera: [f64; 3],
+    /// Lo que llueve y lo que truena, de 0 a 1.
+    pub rain: f32,
+    pub thunder: f32,
 }
 
 /// Las cortinas que se mueven en la pantalla de un jugador.
 #[derive(Debug, Default)]
 pub struct Stage {
+    /// El último fotograma, y el viento que hacía.
+    last: Option<(Moment, Wind)>,
     slides: BTreeMap<Pos, Slide>,
-    /// La hora del último fotograma, en ticks.
-    now: f64,
-    /// Si hay que volver a medir las filas.
-    changed: bool,
+    /// Las que se acaban de quedar quietas, y desde cuándo.
+    resting: BTreeMap<Pos, f64>,
+    places: BTreeMap<Pos, Place>,
+    wholes: BTreeMap<u32, Whole>,
+    next: u32,
+    touch: Touch,
+    /// Si en este fotograma ya se ha mirado el aire que le da a alguna.
+    busy: bool,
 }
 
 impl Stage {
-    /// Lo que había en `pos` era `old` y ahora es `new`; `None` si no es una cortina.
-    pub fn change(&mut self, pos: Pos, color: usize, old: Option<Curtain>, new: Option<Curtain>) {
-        match new {
-            Some(piece) if piece.moving => {
-                let start = self.now;
-                // El servidor da el movimiento por acabado a los TICKS de empezar, aunque a medio
-                // camino se cambie de idea: lo que queda se recorre en lo que falta.
-                let (from, end) = match self.slides.get(&pos).filter(|slide| start < slide.end) {
-                    Some(slide) => (slide.openness(start), slide.end),
-                    None => {
-                        let was_open = old.map_or(!piece.open, |old| old.open);
-                        (if was_open { 1.0 } else { 0.0 }, start + f64::from(TICKS))
-                    }
+    /// Lo que había en `pos` era `old` y ahora es `new`; `None` si no es una cortina. `clock` es la hora
+    /// del mundo.
+    pub fn change(&mut self, pos: Pos, clock: f64, old: Option<Curtain>, new: Option<Curtain>) {
+        // La del último fotograma es más exacta, si es que se ha dibujado alguna cortina hace poco.
+        let now = self.last.map(|(last, _)| last.now).filter(|now| (now - clock).abs() <= 2.0).unwrap_or(clock);
+        match (old, new) {
+            (Some(old), Some(new)) if old.open != new.open && new.moving => {
+                // El servidor da el movimiento por acabado a los TICKS de empezar, aunque a medio camino se
+                // cambie de idea: lo que queda se recorre en lo que falta.
+                let degree = |open| if open { 1.0 } else { 0.0 };
+                let (from, end) = match self.slides.get(&pos).filter(|slide| now < slide.end) {
+                    Some(slide) => (slide.openness(now), slide.end),
+                    None => (degree(old.open), now + f64::from(TICKS)),
                 };
-                let slide = Slide { color, piece, from, start, end, settled: None, left: 0, width: 1 };
-                self.slides.insert(pos, slide);
-                self.changed = true;
+                self.slides.insert(pos, Slide { from, to: degree(new.open), start: now, end });
             }
-            Some(_) => {
-                if let Some(slide) = self.slides.get_mut(&pos) {
-                    slide.settled.get_or_insert(self.now);
-                }
-            }
-            None => self.changed |= self.slides.remove(&pos).is_some(),
+            (Some(_), Some(new)) if new.moving => {}
+            _ => drop(self.slides.remove(&pos)),
+        }
+        match (old, new) {
+            (Some(old), Some(new)) if old.moving && !new.moving => drop(self.resting.insert(pos, now)),
+            _ => drop(self.resting.remove(&pos)),
+        }
+        let shape = |piece: Curtain| (piece.facing, piece.hang, piece.links);
+        if old.map(shape) != new.map(shape) {
+            self.disturb(pos);
+        }
+        match new {
+            Some(new) => drop(self.places.get_mut(&pos).map(|place| place.piece = new)),
+            None => drop(self.places.remove(&pos)),
         }
     }
 
-    /// La tela que hay que dibujar a la hora `now`.
-    pub fn frame(&mut self, now: f64) -> Vec<Drawn> {
-        self.now = now;
-        self.slides.retain(|_, slide| !slide.over(now));
-        if std::mem::take(&mut self.changed) {
-            self.measure();
+    /// Algo ha cambiado en `pos`: hay que volver a medir la cortina que haya y las de al lado.
+    pub fn disturb(&mut self, pos: Pos) {
+        let [x, y, z] = pos;
+        for near in [pos, [x - 1, y, z], [x + 1, y, z], [x, y - 1, z], [x, y + 1, z], [x, y, z - 1], [x, y, z + 1]] {
+            if let Some(whole) = self.places.get(&near).and_then(|place| self.wholes.get_mut(&place.whole)) {
+                whole.changed = true;
+            }
         }
-        self.slides.iter().flat_map(|(pos, slide)| cloth(*pos, slide, slide.openness(now))).collect()
     }
 
-    /// Cuenta las piezas de cada fila.
-    fn measure(&mut self) {
-        let ends: Vec<Pos> = self.slides.keys().copied().filter(|pos| self.beside(*pos, Edge::Left).is_none()).collect();
-        for end in ends {
-            let row: Vec<Pos> = std::iter::successors(Some(end), |pos| self.beside(*pos, Edge::Right)).collect();
+    /// Si `time`, la hora de las animaciones, es la de un fotograma nuevo.
+    pub fn is_new(&self, time: f64) -> bool {
+        self.last.is_none_or(|(last, _)| last.time != time)
+    }
+
+    /// Empieza un fotograma, con los jugadores donde están.
+    pub fn advance(&mut self, moment: Moment, walkers: &[Walker]) {
+        // Si no se ha visto ninguna cortina en un rato, todo ha seguido su curso.
+        let ticks = self.last.map_or(0.0, |(last, _)| moment.time - last.time).clamp(0.0, 200.0) as f32;
+        let now = moment.now;
+        self.slides.retain(|_, slide| now < slide.end && now > slide.start - 2.0);
+        self.resting.retain(|_, since| now < *since + LINGER && now > *since - 2.0);
+        for whole in self.wholes.values_mut() {
+            let step = ticks / EASE;
+            whole.wind += (whole.exposure.wind - whole.wind).clamp(-step, step);
+        }
+        let places = &self.places;
+        self.touch.advance(walkers, ticks / 20.0, |walker| rows(places, walker));
+        self.last = Some((moment, Wind::at(moment.time / 20.0, moment.rain, moment.thunder)));
+        self.busy = false;
+        if self.places.len() > REMEMBERED {
+            self.places.clear();
+            self.wholes.clear();
+        }
+    }
+
+    /// Si la tela de la pieza que hay en `pos` hay que dibujarla: el bloque no la tiene, o la acaba de
+    /// recuperar.
+    pub fn draws(&self, pos: Pos, piece: Curtain) -> bool {
+        piece.moving || self.resting.contains_key(&pos)
+    }
+
+    /// Lo abierta que está la pieza de `pos`, de 0 a 1.
+    fn openness(&self, pos: Pos, piece: Curtain, now: f64) -> f32 {
+        let still = if piece.open { 1.0 } else { 0.0 };
+        self.slides.get(&pos).map_or(still, |slide| slide.openness(now))
+    }
+
+    /// Cómo queda en este fotograma la tela de la pieza que hay en `pos`.
+    pub fn shape(&mut self, pos: Pos, piece: Curtain, room: &(impl World + Around)) -> Option<Shape> {
+        let (moment, wind) = self.last?;
+        let place = self.place(pos, piece, room, moment.time)?;
+        let whole = self.wholes.get(&place.whole)?;
+        let open = self.openness(pos, piece, moment.now);
+        Some(Shape::new(pos, place, open, whole, &wind, moment.camera, self.touch.contacts()))
+    }
+
+    /// Las piezas de la cortina que están encima o debajo de la de `pos`, y ella misma.
+    pub fn column(&self, pos: Pos) -> impl Iterator<Item = Pos> + '_ {
+        let whole = self.places.get(&pos).and_then(|place| self.wholes.get(&place.whole));
+        let pieces = whole.into_iter().flat_map(|whole| &whole.pieces).copied();
+        pieces.filter(move |other| [other[0], other[2]] == [pos[0], pos[2]])
+    }
+
+    /// El sitio de la pieza de `pos`. La primera vez se mide la cortina entera.
+    fn place(&mut self, pos: Pos, piece: Curtain, room: &(impl World + Around), time: f64) -> Option<Place> {
+        let known = self.places.get(&pos).copied().filter(|place| {
+            place.piece.links == piece.links && place.piece.joins(piece) && self.wholes.contains_key(&place.whole)
+        });
+        let Some(place) = known else {
+            self.measure(pos, piece, room, time);
+            return self.places.get(&pos).copied();
+        };
+        let whole = self.wholes.get_mut(&place.whole)?;
+        let late = time > whole.looked + LOOK && !std::mem::replace(&mut self.busy, true);
+        if whole.changed || late && whole.partial {
+            self.measure(pos, piece, room, time);
+        } else if late {
+            whole.looked = time;
+            whole.exposure = Exposure::of(&whole.pieces, piece.facing, piece.hang, room);
+        }
+        self.places.get(&pos).copied()
+    }
+
+    /// Mide la cortina a la que pertenece la pieza de `pos`.
+    fn measure(&mut self, pos: Pos, piece: Curtain, room: &(impl World + Around), time: f64) {
+        let found = curtain::pieces(room, pos, piece);
+        // Si ya se movía, sigue como estaba.
+        let old: BTreeSet<u32> = found.iter().filter_map(|(pos, _)| Some(self.places.get(pos)?.whole)).collect();
+        let wind = old.iter().filter_map(|whole| self.wholes.remove(whole)).map(|whole| whole.wind).fold(0.0, f32::max);
+
+        let id = self.next;
+        self.next = self.next.wrapping_add(1);
+        let all: BTreeMap<Pos, Curtain> = found.iter().copied().collect();
+        let beside = |pos: Pos, edge: Edge| {
+            let next = edge.step(piece.facing, pos);
+            (all[&pos].links[edge as usize] && all.contains_key(&next)).then_some(next)
+        };
+        let line = |start: Pos, edge: Edge| std::iter::successors(Some(start), move |pos| beside(*pos, edge));
+        let mut places: BTreeMap<Pos, Place> = all
+            .iter()
+            .map(|(pos, piece)| (*pos, Place { piece: *piece, whole: id, left: 0, right: 0, above: 0 }))
+            .collect();
+        for start in all.keys().filter(|pos| beside(**pos, Edge::Left).is_none()) {
+            let row: Vec<Pos> = line(*start, Edge::Right).take(all.len()).collect();
             for (left, pos) in row.iter().enumerate() {
-                if let Some(slide) = self.slides.get_mut(pos) {
-                    (slide.left, slide.width) = (left as i32, row.len() as i32);
-                }
+                let place = places.get_mut(pos).expect("es de la cortina");
+                (place.left, place.right) = (left as i32, (row.len() - 1 - left) as i32);
+            }
+        }
+        for start in all.keys().filter(|pos| beside(**pos, Edge::Up).is_none()) {
+            for (above, pos) in line(*start, Edge::Down).take(all.len()).enumerate() {
+                places.get_mut(&pos).expect("es de la cortina").above = above as i32;
+            }
+        }
+        let partial = all.iter().any(|(pos, piece)| {
+            Edge::ALL.into_iter().any(|edge| piece.links[edge as usize] && !all.contains_key(&edge.step(piece.facing, *pos)))
+        });
+        let pieces: Vec<Pos> = all.into_keys().collect();
+        let exposure = Exposure::of(&pieces, piece.facing, piece.hang, room);
+        self.places.append(&mut places);
+        self.wholes.insert(id, Whole { pieces, exposure, wind, looked: time, partial, changed: false });
+    }
+}
+
+/// Las filas de tela que `walker` tiene al alcance: una por plano.
+fn rows(places: &BTreeMap<Pos, Place>, walker: &Walker) -> Vec<Row> {
+    let cells = |n: usize, low: f64, high: f64| {
+        (walker.feet[n] + low).floor() as i32..=(walker.feet[n] + high).floor() as i32
+    };
+    let height = f64::from(walker.size[1]);
+    let mut rows: Vec<Row> = Vec::new();
+    for y in cells(1, 0.1, height - 0.1) {
+        for (x, z) in cells(0, -0.8, 0.8).flat_map(|x| cells(2, -0.8, 0.8).map(move |z| (x, z))) {
+            let pos = [x, y, z];
+            let Some(place) = places.get(&pos).filter(|place| place.piece.moving) else {
+                continue;
+            };
+            let plane = Plane::of(&place.piece, pos);
+            let start = cloth::corner(plane.facing, pos)[0];
+            let row = Row {
+                plane,
+                ends: [start - 16.0 * f64::from(place.right), start + 16.0 + 16.0 * f64::from(place.left)],
+            };
+            // De dos filas del mismo plano, la que tiene delante.
+            let at = cloth::along(plane.facing, walker.feet)[0];
+            let outside = |row: &Row| (row.ends[0] - at).max(at - row.ends[1]);
+            match rows.iter_mut().find(|other| other.plane == plane) {
+                Some(other) if outside(&row) < outside(other) => *other = row,
+                Some(_) => {}
+                None => rows.push(row),
             }
         }
     }
+    rows
+}
 
-    /// La pieza que sigue a la de `pos` por `edge`, si también se mueve.
-    fn beside(&self, pos: Pos, edge: Edge) -> Option<Pos> {
-        let slide = self.slides.get(&pos)?;
-        let next = edge.step(slide.piece.facing, pos);
-        let other = self.slides.get(&next)?;
-        let joined = slide.piece.links[edge as usize] && slide.color == other.color && slide.piece.joins(other.piece);
-        joined.then_some(next)
+/// Un hueco en una pieza a una altura, y el punto en reposo por el que se abre.
+type Part = (f32, Gap);
+
+/// Cómo queda la tela de una pieza en un fotograma.
+#[derive(Clone, Debug)]
+pub struct Shape {
+    piece: Curtain,
+    /// Lo abierta que está, de 0 a 1.
+    open: f32,
+    /// Si la aparta un jugador.
+    fine: bool,
+    /// Las piezas que tiene en su fila a la izquierda y a la derecha.
+    left: i32,
+    right: i32,
+    /// Los huecos y lo que se va hacia atrás en cada altura de [`Sheet::levels`].
+    parts: [Vec<Part>; 3],
+    depths: [[f32; EDGES]; 3],
+}
+
+impl Shape {
+    fn new(
+        pos: Pos,
+        place: Place,
+        open: f32,
+        whole: &Whole,
+        wind: &Wind,
+        camera: [f64; 3],
+        contacts: &[touch::Contact],
+    ) -> Self {
+        let Place { piece, left, right, above, .. } = place;
+        let (facing, hang) = (piece.facing, piece.hang);
+        let corner = cloth::corner(facing, pos);
+        let mut shape = Self {
+            piece,
+            open,
+            fine: false,
+            left,
+            right,
+            parts: [const { Vec::new() }; 3],
+            depths: [[0.0; EDGES]; 3],
+        };
+        let shut = 1.0 - open;
+        if shut <= 0.0 {
+            return shape;
+        }
+
+        let plane = Plane::of(&piece, pos);
+        let near: Vec<&touch::Contact> = contacts
+            .iter()
+            .filter(|contact| contact.plane() == plane)
+            .filter(|contact| (contact.split() - corner[0] - 8.0).abs() < 8.0 + f64::from(touch::REACH))
+            .collect();
+        let shifts = |contact: &touch::Contact, y: f32| contact.shifts(corner[2] + f64::from(y)).map(|n| n * shut);
+        shape.fine = near.iter().any(|contact| {
+            [0.0, 8.0, 16.0].into_iter().any(|y| shifts(contact, y).into_iter().any(|shift| shift > 0.03))
+        });
+        let levels = shape.sheet(true).levels();
+        if shape.fine {
+            // Los extremos de la fila.
+            let (low, high) = (-16.0 * right as f32, 16.0 + 16.0 * left as f32);
+            for (level, y) in levels.iter().enumerate() {
+                for contact in &near {
+                    let split = (contact.split() - corner[0]) as f32;
+                    let at = shape.across(split, level, split);
+                    let gap = Gap::new(at, shifts(contact, *y), [at - low, high - at]);
+                    shape.parts[level].push((split, gap));
+                }
+            }
+        }
+
+        // Lejos el viento ya no se nota. Se mira en las cuatro esquinas, que son también las de las de
+        // al lado.
+        let blown = whole.wind * shut;
+        let sight = |x: f32, y: f32| {
+            let (turn, by) = cloth::turn(facing);
+            let (sin, cos) = turn.sin_cos();
+            let z = cloth::axis(hang);
+            let local = [x * cos + z * sin + by[0], y, z * cos - x * sin + by[2]];
+            wind::in_sight([0, 1, 2].map(|n| f64::from(pos[n]) + f64::from(local[n]) / 16.0), camera)
+        };
+        let seen = if blown > 0.0 { [16.0, 0.0].map(|y| [0.0, 16.0].map(|x| sight(x, y))) } else { [[0.0; 2]; 2] };
+        let windy = blown > 0.0 && seen.iter().flatten().any(|n| *n > 0.0);
+        for (level, y) in levels.iter().enumerate() {
+            let below = ROD - y + 16.0 * above as f32;
+            let mut depths = [0.0; EDGES];
+            if windy {
+                depths = wind.depths(facing, hang, corner, below, whole.exposure.blocked);
+                let down = 1.0 - y / 16.0;
+                let [right, left] = [0, 1].map(|side| seen[0][side] + (seen[1][side] - seen[0][side]) * down);
+                for (n, depth) in depths.iter_mut().enumerate() {
+                    *depth *= blown * (right + (left - right) * n as f32 / (EDGES - 1) as f32);
+                }
+            }
+            let bar = corner[2] + f64::from(y + below);
+            for contact in &near {
+                let split = (contact.split() - corner[0]) as f32;
+                for (n, depth) in depths.iter_mut().enumerate() {
+                    *depth += shut * contact.push(2.0 * n as f32 - split, below, bar);
+                }
+            }
+            if hang == Hang::Wall {
+                // Detrás está la pared.
+                depths = depths.map(|depth| depth.min(0.0));
+            }
+            shape.depths[level] = depths;
+        }
+        shape
+    }
+
+    /// Lo abierta que está, de 0 a 1.
+    pub fn open(&self) -> f32 {
+        self.open
+    }
+
+    /// Si cuelga igual que la del bloque cerrado.
+    pub fn is_still(&self) -> bool {
+        self.open <= 0.0 && !self.fine && self.depths == [[0.0; EDGES]; 3]
+    }
+
+    /// El modelo de la tela extendida, vista por delante o por detrás.
+    pub fn sheet(&self, front: bool) -> Sheet {
+        let [up, down, ..] = self.piece.links;
+        Sheet { hang: self.piece.hang, bar: !up, hem: !down, front, fine: self.fine }
+    }
+
+    /// Los montones de tela recogida que hay en esta pieza, y dónde.
+    pub fn folds(&self, front: bool) -> impl Iterator<Item = (Fold, Pose)> {
+        let [up, down, ..] = self.piece.links;
+        let wide = self.left + self.right > 0;
+        let fold = Fold { hang: self.piece.hang, bar: !up, hem: !down, front, wide };
+        let (open, ends) = (self.open, [(self.left, true), (self.right, false)]);
+        ends.into_iter()
+            .filter(move |(beside, _)| *beside == 0 && open > 0.02)
+            .map(move |(_, at_left)| (fold, fold.pose(at_left, open)))
+    }
+
+    /// Dónde queda, solo por lo abierta que está, el punto `x` de un trozo que tiene el centro en
+    /// `middle`. La mitad de la fila va hacia cada lado y acaba dentro de su montón.
+    fn slid(&self, x: f32, middle: f32) -> f32 {
+        if self.open <= 0.0 {
+            return x;
+        }
+        let width = (self.left + self.right + 1) as f32;
+        let fold = if width > 1.0 { cloth::WIDE } else { cloth::NARROW };
+        let from_left = 16.0 * self.left as f32 + 16.0 - middle;
+        let end = if from_left < 8.0 * width { 16.0 * self.left as f32 + 16.0 } else { -16.0 * self.right as f32 };
+        let scale = 1.0 + self.open * (fold / (8.0 * width) - 1.0);
+        end + scale * (x - end)
     }
 }
 
-/// La tela de una pieza abierta en `open`, de 0 a 1.
-fn cloth(pos: Pos, slide: &Slide, open: f32) -> impl Iterator<Item = Drawn> {
-    let Slide { color, piece, left, width, .. } = *slide;
-    let right = width - 1 - left;
-    let (fold, fold_patch) = if width == 1 { (NARROW, Patch::FoldNarrow) } else { (WIDE, Patch::FoldWide) };
-    // Los modelos son los de una cortina de pared.
-    let shift = match piece.hang {
-        Hang::Wall => 0.0,
-        Hang::Center => -6.0,
-    };
-    let shut = slide.settled.is_some() && !piece.open;
-    let drawn = move |patch, across, depth: (f32, f32)| Drawn {
-        pos,
-        piece,
-        shut,
-        model: Model { color, patch, row: piece.row() },
-        transform: transform(piece.facing, across, (depth.0, depth.1 + shift)),
-    };
+impl Drape for Shape {
+    fn across(&self, x: f32, level: usize, middle: f32) -> f32 {
+        self.parts[level].iter().fold(self.slid(x, middle), |x, (split, gap)| gap.part(x, middle > *split))
+    }
 
-    // La mitad de la fila va hacia cada lado y acaba dentro de su montón. En los modelos, la
-    // izquierda de quien mira es x = 16.
-    let scale = 1.0 + open * (fold / (8 * width) as f32 - 1.0);
-    let half = move |second: bool| {
-        let to_left = 2 * left + i32::from(second) < width;
-        let still = if to_left { 16 * (left + 1) } else { -16 * right } as f32;
-        let start = if second { 0.0 } else { 8.0 };
-        // Un poco más fina según se recoge, para quedar dentro del montón.
-        let thin = 1.0 - 0.15 * open;
-        drawn(Patch::Half, (scale, still + scale * (start - still)), (thin, 14.0 * (1.0 - thin)))
-    };
-    let folded = move |at_left: bool| {
-        let still = if at_left { 16.0 } else { 0.0 };
-        let start = if at_left { 16.0 - fold } else { 0.0 };
-        drawn(fold_patch, (open, still + open * (start - still)), (1.0, 0.0))
-    };
-    [
-        Some(half(false)),
-        Some(half(true)),
-        (left == 0 && open > 0.02).then(|| folded(true)),
-        (right == 0 && open > 0.02).then(|| folded(false)),
-    ]
-    .into_iter()
-    .flatten()
-}
+    fn depths(&self, level: usize) -> [f32; EDGES] {
+        self.depths[level]
+    }
 
-/// La matriz de un modelo dibujado para una cortina que mira al norte, con su escala y su
-/// desplazamiento (en píxeles) a lo ancho y a lo hondo, y girado hacia `facing`.
-fn transform(facing: Facing, across: (f32, f32), depth: (f32, f32)) -> [f32; 12] {
-    let (a, b) = (across.0 + OVERLAP, across.1 / 16.0);
-    let (c, d) = (depth.0, depth.1 / 16.0);
-    // Cada cuarto de vuelta lleva (x, z) a (1 - z, x).
-    let (x, z) = match facing {
-        Facing::North => ([a, 0.0, 0.0, b], [0.0, 0.0, c, d]),
-        Facing::East => ([0.0, 0.0, -c, 1.0 - d], [a, 0.0, 0.0, b]),
-        Facing::South => ([-a, 0.0, 0.0, 1.0 - b], [0.0, 0.0, -c, 1.0 - d]),
-        Facing::West => ([0.0, 0.0, c, d], [-a, 0.0, 0.0, 1.0 - b]),
-    };
-    let mut out = [0.0; 12];
-    out[..4].copy_from_slice(&x);
-    out[5] = 1.0 + OVERLAP;
-    out[8..].copy_from_slice(&z);
-    out
+    /// Un poco más fina según se recoge, para quedar dentro del montón.
+    fn thin(&self) -> f32 {
+        1.0 - 0.15 * self.open
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloth::tests::placed;
+    use crate::cloth::{NARROW, STRIPS, WIDE};
+    use crate::curtain::Facing;
 
-    fn curtain(facing: Facing) -> Curtain {
-        Curtain { facing, hang: Hang::Wall, open: false, moving: false, powered: false, links: [false; 4] }
+    /// Una cortina de `size` piezas de ancho y de alto, y lo que se ve de ella. Está al aire libre o
+    /// dentro de una casa.
+    struct Scene {
+        cells: BTreeMap<Pos, Curtain>,
+        facing: Facing,
+        outside: bool,
+        stage: Stage,
     }
 
-    /// Una fila de `width` piezas quietas que mira al norte; la primera es la de la izquierda.
-    fn row(width: i32) -> Vec<(Pos, Curtain)> {
-        (0..width)
-            .map(|n| ([-n, 0, 0], curtain(Facing::North).linked(Edge::Left, n > 0).linked(Edge::Right, n < width - 1)))
-            .collect()
+    impl World for Scene {
+        fn curtain(&self, pos: Pos) -> Option<(Curtain, bool)> {
+            self.cells.get(&pos).map(|piece| (*piece, true))
+        }
+        fn free(&self, _: Pos) -> bool {
+            false
+        }
     }
-
-    /// Abre o cierra la fila entera.
-    fn draw(stage: &mut Stage, row: &[(Pos, Curtain)], open: bool) {
-        for &(pos, piece) in row {
-            stage.change(pos, 0, Some(Curtain { open: !open, ..piece }), Some(Curtain { open, moving: true, ..piece }));
+    impl Around for Scene {
+        fn stops(&self, _: Pos, _: Facing) -> bool {
+            false
+        }
+        fn is_outside(&self, _: Pos) -> bool {
+            self.outside
         }
     }
 
-    fn settle(stage: &mut Stage, row: &[(Pos, Curtain)], open: bool) {
-        for &(pos, piece) in row {
-            stage.change(pos, 0, None, Some(Curtain { open, ..piece }));
+    impl Scene {
+        fn new(size: [i32; 2], facing: Facing, hang: Hang) -> Self {
+            let piece = Curtain { facing, hang, open: false, moving: true, powered: false, links: [false; 4] };
+            let left = facing.turned(1).normal();
+            let cells = (0..size[0]).flat_map(|n| (0..size[1]).map(move |y| (n, y))).map(|(n, y)| {
+                let links = [(Edge::Up, y < size[1] - 1), (Edge::Down, y > 0), (Edge::Left, n < size[0] - 1), (Edge::Right, n > 0)];
+                let piece = links.into_iter().fold(piece, |piece, (edge, joined)| piece.linked(edge, joined));
+                ([n * left[0], y, n * left[2]], piece)
+            });
+            Self { cells: cells.collect(), facing, outside: false, stage: Stage::default() }
+        }
+
+        /// La cambia entera, y se lo cuenta a la pantalla.
+        fn set(&mut self, clock: f64, open: bool, moving: bool) {
+            for (pos, piece) in &mut self.cells {
+                let old = std::mem::replace(piece, Curtain { open, moving, ..*piece });
+                self.stage.change(*pos, clock, Some(old), Some(*piece));
+            }
+        }
+
+        fn frame(&mut self, now: f64, walkers: &[Walker]) -> BTreeMap<Pos, Shape> {
+            let moment = Moment { time: now, now, camera: [0.5, 1.6, 3.0], rain: 0.0, thunder: 0.0 };
+            self.stage.advance(moment, walkers);
+            let mut stage = std::mem::take(&mut self.stage);
+            let drawn = self.cells.iter().filter(|(pos, piece)| stage.draws(**pos, **piece));
+            let drawn: Vec<(Pos, Curtain)> = drawn.map(|(pos, piece)| (*pos, *piece)).collect();
+            let shapes = drawn.into_iter().map(|(pos, piece)| (pos, stage.shape(pos, piece, self).unwrap())).collect();
+            self.stage = stage;
+            shapes
+        }
+
+        /// Los bordes de cada tira de una fila a la altura `y`, de derecha a izquierda y con la medida de
+        /// [`cloth::along`].
+        fn strips(&self, shapes: &BTreeMap<Pos, Shape>, row: i32, y: f32) -> Vec<(f64, f64)> {
+            let mut strips = Vec::new();
+            for (pos, shape) in shapes.iter().filter(|(pos, _)| pos[1] == row) {
+                let start = cloth::corner(self.facing, *pos)[0];
+                let levels = shape.sheet(true).levels();
+                let at = |x: f32, middle: f32| {
+                    let n = levels.iter().position(|level| *level <= y).unwrap();
+                    let part = if n == 0 { 0.0 } else { (levels[n - 1] - y) / (levels[n - 1] - levels[n]) };
+                    let [low, high] = [n, n.saturating_sub(1)].map(|n| shape.across(x, n, middle));
+                    start + f64::from(high + (low - high) * if n == 0 { 1.0 } else { part })
+                };
+                for n in 0..STRIPS {
+                    let x = 2.0 * n as f32;
+                    strips.push((at(x, x + 1.0), at(x + 2.0, x + 1.0)));
+                }
+            }
+            strips.sort_by(|a, b| a.0.total_cmp(&b.0));
+            strips
         }
     }
 
-    /// De dónde a dónde va cada trozo de una fila que mira al norte, en píxeles desde su
-    /// extremo izquierdo y hacia la derecha.
-    fn spans(cloth: &[Drawn], halves: bool) -> Vec<(f32, f32)> {
-        let mut spans: Vec<_> = cloth
-            .iter()
-            .filter(|drawn| (drawn.model.patch == Patch::Half) == halves)
-            .map(|drawn| {
-                let size = match drawn.model.patch {
-                    Patch::Half => 8.0,
-                    Patch::FoldNarrow => NARROW,
-                    Patch::FoldWide => WIDE,
-                };
-                let at = |x: f32| {
-                    16.0 - (drawn.transform[0] * x + 16.0 * drawn.transform[3]) - 16.0 * drawn.pos[0] as f32
-                };
-                (at(size), at(0.0))
+    /// Las rendijas por las que se ve desde `eye`, en píxeles, lo que hay al otro lado de una cortina que
+    /// mira al norte y de la que se dibuja un solo lado. No cuenta el hueco que se abre en `split`.
+    fn holes(shapes: &BTreeMap<Pos, Shape>, front: bool, eye: [f32; 3], split: Option<f32>) -> Vec<[f32; 2]> {
+        // Todo se lleva, visto desde ahí, a un mismo plano.
+        let onto = |v: [f32; 3]| {
+            let part = (8.0 - eye[2]) / (v[2] - eye[2]);
+            [0, 1].map(|n| eye[n] + (v[n] - eye[n]) * part)
+        };
+        let (mut faces, mut knots) = (Vec::new(), Vec::new());
+        let mut beside: BTreeMap<(i32, i32), [Vec<[f32; 2]>; 2]> = BTreeMap::new();
+        let ends = [0, 1].map(|n| shapes.keys().map(|pos| pos[n]).max().unwrap() as f32 * 16.0 + 16.0);
+        for (pos, shape) in shapes {
+            let corner = pos.map(|n| 16.0 * n as f32);
+            for (patch, place) in placed(shape.sheet(front), shape) {
+                for (n, face) in patch.faces.iter().enumerate() {
+                    let seen = face.corners.map(|v| {
+                        let at = place(v);
+                        onto([at[0] + corner[0], at[1] + corner[1], at[2]])
+                    });
+                    faces.push(seen);
+                    if face.normal[2] == 0.0 {
+                        continue;
+                    }
+                    let rest = face.corners.map(|v| [0, 1].map(|n| v[n] + patch.origin[n] + corner[n]));
+                    let middle = (rest[0][1] + rest[1][1]) / 2.0;
+                    for (rest, seen) in rest.into_iter().zip(seen) {
+                        if rest[1] > 0.4 && rest[1] < ends[1] - 0.4 {
+                            knots.push(seen);
+                        }
+                        if n == 0 && split.is_some_and(|split| (rest[0] - split).abs() < 0.5) {
+                            let level = beside.entry((pos[1], patch.origin[1] as i32)).or_default();
+                            level[usize::from(rest[1] < middle)].push(seen);
+                        }
+                    }
+                }
+            }
+        }
+        // El marco.
+        for (x, out) in [(0.0, -40.0), (ends[0], ends[0] + 40.0)] {
+            for [a, b] in [[[x, 0.0], [x, 16.0]], [[x, 0.0], [out, 0.0]], [[x, 16.0], [out, 16.0]]] {
+                let at = |[x, z]: [f32; 2], y: f32| onto([x, y, z]);
+                faces.push([at(a, ends[1] + 40.0), at(a, 0.0), at(b, 0.0), at(b, ends[1] + 40.0)]);
+            }
+        }
+        for [a, b] in [[[0.0, 0.0], [0.0, 16.0]], [[0.0, 0.0], [40.0, 0.0]], [[0.0, 16.0], [40.0, 16.0]]] {
+            let at = |[y, z]: [f32; 2], x: f32| onto([x, ends[1] + y, z]);
+            faces.push([at(a, -40.0), at(a, ends[0] + 40.0), at(b, ends[0] + 40.0), at(b, -40.0)]);
+        }
+        // El hueco, que se ve entre las dos tiras de al lado.
+        for [high, low] in beside.into_values() {
+            let end = |points: &[[f32; 2]], side: f32| {
+                points.iter().copied().max_by(|a, b| (side * a[0]).total_cmp(&(side * b[0]))).unwrap()
+            };
+            faces.push([end(&high, -1.0), end(&low, -1.0), end(&low, 1.0), end(&high, 1.0)]);
+        }
+        let covers = |face: &[[f32; 2]; 4], p: [f32; 2]| {
+            [(0, 1, 2), (0, 2, 3)].into_iter().any(|(a, b, c)| {
+                let side = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+                let sides = [side(face[a], face[b]), side(face[b], face[c]), side(face[c], face[a])];
+                sides.iter().all(|n| *n >= 0.0) || sides.iter().all(|n| *n <= 0.0)
             })
-            .collect();
-        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-        spans
+        };
+        // Solo puede haberlas donde se juntan las esquinas.
+        let mut holes = Vec::new();
+        for knot in knots {
+            let close = |face: &&[[f32; 2]; 4]| {
+                (0..2).all(|n| face.iter().any(|v| v[n] < knot[n] + 0.8) && face.iter().any(|v| v[n] > knot[n] - 0.8))
+            };
+            let close: Vec<_> = faces.iter().filter(close).collect();
+            for (x, y) in (-9..=9).flat_map(|x| (-9..=9).map(move |y| (x, y))) {
+                let p = [knot[0] + 0.043 + 0.08 * x as f32, knot[1] + 0.031 + 0.08 * y as f32];
+                // Más abajo del suelo no se ve nada.
+                let far = if eye[2] < 8.0 { 16.0 } else { 0.0 };
+                let floor = eye[1] + (p[1] - eye[1]) * (far - eye[2]) / (8.0 - eye[2]);
+                if floor > 0.0 && !close.iter().any(|face| covers(face, p)) {
+                    holes.push(p);
+                }
+            }
+        }
+        holes
     }
 
-    fn near(a: f32, b: f32) -> bool {
+    #[test]
+    fn nothing_shows_through_the_moving_cloth() {
+        // Quien mira, y el sol, que ve las mismas caras que quien mira pero desde el otro lado.
+        let eyes = [
+            (true, [16.0, 26.0, -40.0]),
+            (true, [50.0, 40.0, -30.0]),
+            (false, [16.0, 26.0, 56.0]),
+            (false, [-20.0, 45.0, 40.0]),
+            (true, [3000.0, 4000.0, 9000.0]),
+            (false, [-2000.0, 6000.0, -9000.0]),
+        ];
+        for (hang, axis) in [(Hang::Wall, 0.85), (Hang::Center, 0.5)] {
+            let mut scene = Scene::new([2, 2], Facing::North, hang);
+            scene.outside = true;
+            let walks = [None, None, None, Some((0.95, -0.3)), Some((1.2, 0.0)), Some((0.6, 0.2)), Some((1.8, 0.5))];
+            for (n, at) in walks.into_iter().enumerate() {
+                let walkers = at.map(|(x, z)| walker(x, axis + z));
+                let shapes = (0..50).map(|k| scene.frame(97.0 * n as f64 + f64::from(k), walkers.as_slice())).last().unwrap();
+                // El borde entre las dos tiras que se separan.
+                let split = scene.stage.touch.contacts().first().map(|contact| 2.0 * (contact.split() as f32 / 2.0).round());
+                assert_eq!(shapes.values().any(|shape| shape.fine), at.is_some());
+                for (front, eye) in eyes {
+                    let holes = holes(&shapes, front, eye, split);
+                    assert!(holes.is_empty(), "{hang:?} {at:?} {front} {eye:?}: {} {:?}", holes.len(), holes.first());
+                }
+            }
+        }
+    }
+
+    fn near(a: f64, b: f64) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    /// Alguien que cruza por x = `at` y está en z = `z`.
+    fn walker(at: f64, z: f64) -> Walker {
+        Walker { id: 1, feet: [at, 0.0, z], size: [0.6, 1.8] }
     }
 
     #[test]
     fn it_starts_as_a_closed_curtain_and_ends_in_its_folds() {
         for width in 1..=5 {
-            let mut stage = Stage::default();
-            draw(&mut stage, &row(width), true);
-            // Extendida: medias piezas de 8 píxeles, una tras otra, y nada recogido.
-            let cloth = stage.frame(0.0);
-            assert!(spans(&cloth, false).is_empty());
-            for (n, span) in spans(&cloth, true).into_iter().enumerate() {
-                let start = 8.0 * n as f32;
-                assert!(near(span.0, start) && near(span.1, start + 8.0), "{width}: {span:?}");
+            let mut scene = Scene::new([width, 1], Facing::North, Hang::Wall);
+            scene.set(0.0, false, false);
+            scene.frame(0.0, &[]);
+            scene.set(0.0, true, true);
+            // Extendida: una tira tras otra, y nada recogido.
+            let shapes = scene.frame(0.0, &[]);
+            assert!(shapes.values().all(|shape| shape.folds(true).count() == 0));
+            for (n, strip) in scene.strips(&shapes, 0, 0.0).into_iter().enumerate() {
+                assert!(near(strip.0, 2.0 * n as f64) && near(strip.1, 2.0 * n as f64 + 2.0), "{width}: {strip:?}");
             }
             // Abierta: un montón en cada extremo, con toda la tela dentro.
-            let cloth = stage.frame(f64::from(TICKS));
-            let (fold, end) = (if width == 1 { NARROW } else { WIDE }, 16.0 * width as f32);
-            let folds = spans(&cloth, false);
+            let shapes = scene.frame(f64::from(TICKS), &[]);
+            let (fold, end) = (f64::from(if width == 1 { NARROW } else { WIDE }), 16.0 * f64::from(width));
+            let folds: Vec<(f64, f64)> = shapes
+                .iter()
+                .flat_map(|(pos, shape)| shape.folds(true).map(|(fold, pose)| (16 * pos[0], fold.width(), pose)))
+                .map(|(x, width, pose)| (f64::from(x) + f64::from(pose.at[0]), f64::from(width * pose.scale[0])))
+                .collect();
             assert_eq!(folds.len(), 2);
-            assert!(near(folds[0].0, 0.0) && near(folds[0].1, fold), "{folds:?}");
-            assert!(near(folds[1].0, end - fold) && near(folds[1].1, end), "{folds:?}");
-            for span in spans(&cloth, true) {
-                assert!(span.1 <= fold + 0.01 || span.0 >= end - fold - 0.01, "{width}: {span:?}");
+            for (at, wanted) in [(0.0, fold), (end - fold, fold)] {
+                assert!(folds.iter().any(|fold| near(fold.0, at) && near(fold.1, wanted)), "{folds:?}");
+            }
+            for strip in scene.strips(&shapes, 0, 0.0) {
+                assert!(strip.1 <= fold + 0.01 || strip.0 >= end - fold - 0.01, "{width}: {strip:?}");
             }
         }
     }
@@ -336,100 +696,166 @@ mod tests {
     #[test]
     fn the_cloth_parts_in_the_middle_and_nowhere_else() {
         for width in 1..=5 {
-            let mut stage = Stage::default();
-            draw(&mut stage, &row(width), true);
+            let mut scene = Scene::new([width, 1], Facing::South, Hang::Center);
+            scene.frame(0.0, &[]);
+            scene.set(0.0, true, true);
             for time in 1..TICKS {
-                let halves = spans(&stage.frame(f64::from(time)), true);
-                assert_eq!(halves.len(), 2 * width as usize);
-                assert!(near(halves[0].0, 0.0) && near(halves[halves.len() - 1].1, 16.0 * width as f32));
-                let gaps: Vec<usize> =
-                    (1..halves.len()).filter(|n| !near(halves[n - 1].1, halves[*n].0)).collect();
-                assert_eq!(gaps, [width as usize], "{width} a {time}");
+                let shapes = scene.frame(f64::from(time), &[]);
+                let strips = scene.strips(&shapes, 0, 0.0);
+                let ends = scene.strips(&Scene::new([width, 1], Facing::South, Hang::Center).frame(0.0, &[]), 0, 0.0);
+                assert!(near(strips[0].0, ends[0].0) && near(strips[strips.len() - 1].1, ends[ends.len() - 1].1));
+                let gaps: Vec<usize> = (1..strips.len()).filter(|n| !near(strips[n - 1].1, strips[*n].0)).collect();
+                assert_eq!(gaps, [4 * width as usize], "{width} a {time}");
             }
         }
     }
 
     #[test]
     fn a_change_of_mind_goes_on_from_where_it_was() {
-        let mut stage = Stage::default();
-        let row = row(2);
-        draw(&mut stage, &row, true);
-        let before = spans(&stage.frame(3.0), true);
-        draw(&mut stage, &row, false);
-        let after = spans(&stage.frame(3.0), true);
-        assert!(before.iter().zip(&after).all(|(a, b)| near(a.0, b.0) && near(a.1, b.1)), "{before:?} {after:?}");
+        let mut scene = Scene::new([2, 1], Facing::North, Hang::Wall);
+        let open = |shapes: &BTreeMap<Pos, Shape>| shapes[&[0, 0, 0]].open();
+        scene.frame(100.0, &[]);
+        scene.set(100.0, true, true);
+        let before = open(&scene.frame(103.0, &[]));
+        // La hora del mundo va a saltos; la del fotograma, no.
+        scene.set(102.0, false, true);
+        let after = open(&scene.frame(103.0, &[]));
+        assert!(before > 0.1 && (before - after).abs() < 0.001, "{before} {after}");
         // Y acaba cuando iba a acabar.
-        assert!(!near(spans(&stage.frame(f64::from(TICKS) - 1.0), true)[0].1, 8.0));
-        assert!(near(spans(&stage.frame(f64::from(TICKS)), true)[0].1, 8.0));
+        assert!(open(&scene.frame(109.0, &[])) > 0.0);
+        assert_eq!(open(&scene.frame(110.0, &[])), 0.0);
     }
 
     #[test]
     fn it_is_drawn_until_the_block_has_its_cloth_again() {
-        let mut stage = Stage::default();
-        let row = row(3);
-        draw(&mut stage, &row, false);
-        // El bloque sigue sin tela: se dibuja lo que haga falta.
-        assert!(!stage.frame(500.0).is_empty());
-        settle(&mut stage, &row, false);
-        assert!(!stage.frame(501.0).is_empty());
-        assert!(stage.frame(500.0 + LINGER).is_empty());
-        // Si se quita el bloque, se va al momento.
-        draw(&mut stage, &row, true);
-        for (pos, _) in row {
-            stage.change(pos, 0, None, None);
-        }
-        assert!(stage.frame(504.0).is_empty());
+        let mut scene = Scene::new([3, 1], Facing::North, Hang::Wall);
+        // El bloque está sin tela: se dibuja lo que haga falta.
+        assert_eq!(scene.frame(500.0, &[]).len(), 3);
+        scene.set(501.0, false, false);
+        assert_eq!(scene.frame(501.0, &[]).len(), 3);
+        assert_eq!(scene.frame(501.0 + LINGER, &[]).len(), 0);
+        // Y al revés, desde el primer momento.
+        scene.set(510.0, false, true);
+        assert_eq!(scene.frame(510.0, &[]).len(), 3);
+        // Si se quita el bloque, se va con él.
+        scene.set(511.0, false, false);
+        let gone = std::mem::take(&mut scene.cells);
+        gone.into_iter().for_each(|(pos, piece)| scene.stage.change(pos, 511.0, Some(piece), None));
+        assert!(scene.frame(511.0, &[]).is_empty() && scene.stage.resting.is_empty() && scene.stage.places.is_empty());
     }
 
     #[test]
-    fn a_quiet_curtain_is_left_to_the_game() {
-        let mut stage = Stage::default();
-        settle(&mut stage, &row(2), true);
-        assert!(stage.frame(1.0).is_empty());
-    }
-
-    #[test]
-    fn it_turns_like_the_block_does() {
-        // Un punto de la izquierda, delante: en el bloque girado queda donde lo pone el juego.
-        let near = |a: f32, b: f32| (a - b).abs() < 0.001;
-        for (facing, expected) in [
-            (Facing::North, (0.75, 0.25)),
-            (Facing::East, (0.75, 0.75)),
-            (Facing::South, (0.25, 0.75)),
-            (Facing::West, (0.25, 0.25)),
-        ] {
-            let m = transform(facing, (1.0, 0.0), (1.0, 0.0));
-            let at = |row: usize| m[row] * 0.75 + m[row + 2] * 0.25 + m[row + 3];
-            assert!(near(at(0), expected.0) && near(at(8), expected.1), "{facing:?}");
-        }
-    }
-
-    #[test]
-    fn cloth_takes_the_light_of_the_side_it_is_seen_from() {
-        // Delante, al norte, es de día; detrás hay una sala a oscuras.
-        let light = |inside: u8| {
-            move |pos: Pos| match pos[2] {
-                -1 => Some([0, 15]),
-                0 => Some([0, inside]),
-                _ => Some([3, 0]),
+    fn a_player_parts_it_without_tearing_it() {
+        for (size, facing) in [([1, 2], Facing::North), ([2, 3], Facing::South), ([5, 2], Facing::North)] {
+            for step in 0..=6 {
+                let mut scene = Scene::new(size, facing, Hang::Center);
+                let left = scene.facing.turned(1).normal()[0];
+                let at = 0.5 + f64::from(left) * (f64::from(size[0] - 1) * f64::from(step) / 6.0);
+                scene.frame(0.0, &[walker(at, -1.5)]);
+                let mut parted = false;
+                for n in 1..=60 {
+                    let time = f64::from(n);
+                    let walker = walker(at, -1.5 + 4.3 * time / 60.0);
+                    let shapes = scene.frame(time / 3.0, &[walker]);
+                    let middle = cloth::along(facing, walker.feet)[0];
+                    for (row, y) in (0..size[1]).flat_map(|row| [0.0, 5.0, 8.0, 13.0].map(|y| (row, y))) {
+                        let strips = scene.strips(&shapes, row, y);
+                        // Van una tras otra, y los extremos no se sueltan.
+                        assert!(strips.windows(2).all(|pair| pair[0].1 <= pair[1].0 + 0.01), "{strips:?}");
+                        assert!(strips.iter().all(|strip| strip.1 >= strip.0 - 0.001), "{strips:?}");
+                        let ends = scene.strips(&Scene::new(size, facing, Hang::Center).frame(0.0, &[]), row, 0.0);
+                        assert!(near(strips[0].0, ends[0].0) && near(strips[strips.len() - 1].1, ends[ends.len() - 1].1));
+                        // A la altura de los hombros cabe el cuerpo, si hay tela de sobra.
+                        if (walker.feet[2] - 0.5).abs() < 0.1 && row == 1 && y < 8.0 {
+                            let gap = strips.windows(2).map(|pair| pair[1].0 - pair[0].1).fold(0.0, f64::max);
+                            let clear = strips.iter().all(|strip| strip.1 < middle - 7.0 || strip.0 > middle + 7.0);
+                            let roomy = middle - ends[0].0 > 24.0 && ends[ends.len() - 1].1 - middle > 24.0;
+                            assert!(gap > 7.0 && (clear || !roomy), "{size:?} {at}: {gap} {middle} {strips:?}");
+                            parted = true;
+                        }
+                    }
+                }
+                assert!(parted);
+                // Al rato, como si nada.
+                let shapes = scene.frame(23.0, &[]);
+                assert!(shapes.values().any(|shape| shape.fine));
+                (24..400).for_each(|time| drop(scene.frame(f64::from(time), &[])));
+                let still = scene.frame(400.0, &[]);
+                assert!(still.values().all(|shape| !shape.fine && shape.depths == [[0.0; EDGES]; 3]));
             }
-        };
-        let (outside, room) = ([0.5, 1.6, -4.0], [0.5, 1.6, 5.0]);
-        for (hang, moving, shut) in [
-            (Hang::Wall, [[0, 14], [0, 14]], [[0, 0], [0, 0]]),
-            (Hang::Center, [[0, 14], [2, 14]], [[0, 15], [3, 0]]),
-        ] {
-            let mut stage = Stage::default();
-            let row = [([0, 0, 0], Curtain { hang, ..curtain(Facing::North) })];
-            draw(&mut stage, &row, false);
-            let seen = |stage: &mut Stage, now, inside| {
-                let cloth = stage.frame(now);
-                [outside, room].map(|camera| cloth[0].light(camera, light(inside)).unwrap())
-            };
-            assert_eq!(seen(&mut stage, 5.0, 14), moving, "{hang:?}");
-            stage.frame(10.0);
-            settle(&mut stage, &row, false);
-            assert_eq!(seen(&mut stage, 11.0, 0), shut, "{hang:?}");
         }
+    }
+
+    #[test]
+    fn an_open_curtain_has_nothing_to_part() {
+        let mut scene = Scene::new([1, 2], Facing::North, Hang::Center);
+        scene.set(0.0, true, true);
+        scene.set(0.0, true, false);
+        (0..20).for_each(|time| drop(scene.frame(f64::from(time), &[walker(0.5, 0.5)])));
+        assert!(scene.stage.touch.contacts().is_empty());
+    }
+
+    #[test]
+    fn it_is_one_cloth_from_block_to_block() {
+        for (facing, hang) in Facing::ALL.into_iter().flat_map(|facing| [(facing, Hang::Center), (facing, Hang::Wall)]) {
+            let mut scene = Scene::new([3, 3], facing, hang);
+            scene.outside = true;
+            let inside = Walker { feet: [0.7, 0.3, 0.6], ..walker(0.0, 0.0) };
+            (0..90).for_each(|time| drop(scene.frame(f64::from(time) / 2.0, &[inside])));
+            let shapes = scene.frame(46.0, &[inside]);
+            let moved = shapes.values().flat_map(|shape| shape.depths).flatten().fold(0.0, |a: f32, b| a.max(b.abs()));
+            assert!(moved > 1.0, "{facing:?} {hang:?}: {moved}");
+            for (pos, shape) in &shapes {
+                let bottom = |shape: &Shape| shape.sheet(true).levels().len() - 1;
+                if let Some(under) = shapes.get(&Edge::Down.step(facing, *pos)) {
+                    let (above, below) = (shape.depths(bottom(shape)), under.depths(0));
+                    assert!(above.iter().zip(below).all(|(a, b)| (a - b).abs() < 0.01), "{above:?} {below:?}");
+                    for middle in (0..STRIPS).map(|n| 2.0 * n as f32 + 1.0) {
+                        let [a, b] = [shape.across(middle, bottom(shape), middle), under.across(middle, 0, middle)];
+                        assert!((a - b).abs() < 0.04, "{a} {b}");
+                    }
+                }
+                if let Some(left) = shapes.get(&Edge::Left.step(facing, *pos)) {
+                    for (level, other) in [(0, 0), (bottom(shape), bottom(left))] {
+                        let (own, beside) = (shape.depths(level)[EDGES - 1], left.depths(other)[0]);
+                        assert!((own - beside).abs() < 0.03, "{facing:?} {hang:?} {pos:?}: {own} {beside}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_curtain_in_the_open_air_sways() {
+        for outside in [false, true] {
+            let mut scene = Scene::new([2, 2], Facing::North, Hang::Center);
+            scene.outside = outside;
+            let mut most: f32 = 0.0;
+            for time in 0..400 {
+                for shape in scene.frame(f64::from(time), &[]).values() {
+                    let depths = shape.depths.iter().flatten().fold(0.0, |a: f32, b| a.max(b.abs()));
+                    // Empieza poco a poco.
+                    assert!(time > 2 || depths < 0.7, "{time}: {depths}");
+                    most = most.max(depths);
+                }
+            }
+            assert!(if outside { most > 2.5 } else { most == 0.0 }, "{most}");
+        }
+    }
+
+    #[test]
+    fn it_notices_when_the_curtain_grows() {
+        let mut scene = Scene::new([2, 1], Facing::North, Hang::Center);
+        assert_eq!(scene.frame(0.0, &[])[&[0, 0, 0]].left, 1);
+        let bigger = Scene::new([3, 1], Facing::North, Hang::Center);
+        for (pos, piece) in &bigger.cells {
+            let old = scene.cells.insert(*pos, *piece);
+            if old != Some(*piece) {
+                scene.stage.change(*pos, 1.0, old, Some(*piece));
+            }
+        }
+        let shapes = scene.frame(1.0, &[]);
+        assert_eq!((shapes[&[0, 0, 0]].left, shapes[&[2, 0, 0]].right), (2, 2));
+        assert_eq!(scene.stage.wholes.len(), 1);
     }
 }

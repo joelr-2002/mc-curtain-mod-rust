@@ -1,7 +1,0 @@
-{
-  "parent": "cortinas:block/template/fold_wide_single",
-  "textures": {
-    "particle": "cortinas:block/orange_curtain_gathered_hem",
-    "cloth": "cortinas:block/orange_curtain_gathered_hem"
-  }
-}

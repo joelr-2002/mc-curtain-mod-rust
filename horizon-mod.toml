@@ -1,6 +1,6 @@
 id = "cortinas"
 name = "Cortinas"
-version = "0.2.0"
+version = "0.3.0"
 description = "Cortinas para ventanas y puertas en los 16 colores. Clic derecho abre o cierra la cortina entera; también responde a la redstone."
 authors = []
 # A wasm mod: Rust in src/, built to mod.wasm by `cargo horizon-mod build --wasm` against the SDK build Cargo.toml pins, beside data/ and assets/.

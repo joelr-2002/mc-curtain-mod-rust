@@ -1,7 +1,0 @@
-{
-  "parent": "cortinas:block/template/half_single",
-  "textures": {
-    "particle": "cortinas:block/orange_curtain_hem",
-    "cloth": "cortinas:block/orange_curtain_hem"
-  }
-}
