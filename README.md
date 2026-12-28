@@ -92,6 +92,10 @@ cargo horizon-mod build --wasm
 
 The mod ends up in `target/horizon-mod/cortinas.hmod`.
 
+## License
+
+[MIT](LICENSE).
+
 ## Credits
 
 The animated images use Fluxxy Shader (Chocapic13' Shaders edit), based on [Bliss](https://github.com/X0nk/Bliss-Shader) by X0nk. The still images have no shaders.

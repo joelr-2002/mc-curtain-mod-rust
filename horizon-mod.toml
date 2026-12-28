@@ -1,12 +1,16 @@
 id = "cortinas"
 name = "Cortinas"
-version = "0.3.0"
+version = "0.3.1"
 # Horizon no traduce la ficha de un mod: van los dos idiomas, un párrafo cada uno.
 description = """
 Curtains for windows and doors in all 16 colors. Right-click opens or closes the whole curtain; it also responds to redstone.
 
 Cortinas para ventanas y puertas en los 16 colores. Clic derecho abre o cierra la cortina entera; también responde a la redstone."""
-authors = []
+authors = ["joelr-2002"]
+license = "MIT"
+license_url = "https://github.com/joelr-2002/mc-curtain-mod-rust/blob/main/LICENSE"
+homepage = "https://github.com/joelr-2002/mc-curtain-mod-rust"
+issues = "https://github.com/joelr-2002/mc-curtain-mod-rust/issues"
 # A wasm mod: Rust in src/, built to mod.wasm by `cargo horizon-mod build --wasm` against the SDK build Cargo.toml pins, beside data/ and assets/.
 api = "0.2"
 side = "both"
