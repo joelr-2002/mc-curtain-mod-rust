@@ -5,6 +5,7 @@
 //! solo la suelta (con la propiedad `moving`) donde alguien la puede ver.
 
 use crate::curtain::{Curtain, Pos};
+use crate::quality::Level;
 use crate::{Act, Look, Served, lock};
 use mod_api::{BlockKey, ServerHost};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,13 +14,9 @@ use std::sync::Mutex;
 /// Cada cuánto se mira, en ticks.
 const EVERY: u32 = 10;
 
-/// A cuántos bloques de un jugador se suelta la tela, y cuántos más se tiene que alejar para que se
-/// recoja.
-const NEAR: i32 = 32;
+/// Cuántos bloques más de los que hacen falta para que se suelte la tela se tiene que alejar un jugador
+/// para que se recoja.
 const SLACK: i32 = 8;
-
-/// Las piezas sueltas que puede haber en un nivel: las más cercanas.
-const MOST: usize = 400;
 
 /// El tipo de la entidad de bloque de las cortinas.
 const KIND: &str = "cortinas:cloth";
@@ -28,12 +25,15 @@ const KIND: &str = "cortinas:cloth";
 #[derive(Debug, Default)]
 pub struct Wake {
     tick: u32,
+    cloth: Level,
     levels: BTreeMap<String, Around>,
 }
 
 /// Lo que se sabe de un nivel.
 #[derive(Debug, Default)]
 struct Around {
+    /// Lo que se mueve la tela.
+    cloth: Level,
     /// Dónde están los jugadores.
     players: Vec<Pos>,
     /// Las piezas con la tela suelta.
@@ -45,7 +45,8 @@ struct Around {
 impl Wake {
     /// Si hay algún jugador cerca de `pos`.
     pub fn is_near(&self, dimension: &str, pos: Pos) -> bool {
-        self.levels.get(dimension).is_some_and(|level| level.away(pos) <= NEAR)
+        self.cloth > Level::Minimal
+            && self.levels.get(dimension).is_some_and(|level| level.away(pos) <= self.cloth.reach())
     }
 }
 
@@ -58,37 +59,46 @@ impl Around {
 
     /// De las piezas cerradas `closed`, las que tienen que estar sueltas.
     fn chosen(&self, closed: impl Iterator<Item = Pos>) -> BTreeSet<Pos> {
+        let (reach, most) = (self.cloth.reach(), self.cloth.most());
+        if most == 0 {
+            return BTreeSet::new();
+        }
         // Las que ya lo están llevan ventaja: así no se sueltan y se recogen a cada paso.
         let mut near: Vec<(i32, Pos)> = closed
             .map(|pos| (self.away(pos).saturating_sub(if self.loose.contains(&pos) { SLACK } else { 0 }), pos))
-            .filter(|(away, _)| *away <= NEAR)
+            .filter(|(away, _)| *away <= reach)
             .collect();
-        if near.len() > MOST {
-            near.select_nth_unstable(MOST);
-            near.truncate(MOST);
+        if near.len() > most {
+            near.select_nth_unstable(most);
+            near.truncate(most);
         }
         near.into_iter().map(|(_, pos)| pos).collect()
     }
 }
 
 /// Suelta la tela de las cortinas que tienen a alguien cerca y recoge la de las demás. `blocks` son los
-/// de las cortinas.
-pub fn look(wake: &Mutex<Wake>, host: &mut dyn ServerHost, blocks: &[BlockKey]) {
+/// de las cortinas, y `own` lo que se mueve la tela para quien tiene aquí mismo su partida.
+pub fn look(wake: &Mutex<Wake>, host: &mut dyn ServerHost, blocks: &[BlockKey], own: Level) {
+    let players = host.players().server_players();
+    // Con más gente, cada uno ve la suya a su manera.
+    let cloth = if players.len() > 1 { Level::Full } else { own };
     let mut levels = {
         let mut wake = lock(wake);
         wake.tick = wake.tick.wrapping_add(1);
         if !wake.tick.is_multiple_of(EVERY) {
             return;
         }
+        wake.cloth = cloth;
         // Cambiar un bloque vuelve a llamar al mod: mientras tanto no puede estar cerrado.
         std::mem::take(&mut wake.levels)
     };
     levels.values_mut().for_each(|level| level.players.clear());
-    for player in host.players().server_players() {
+    for player in players {
         if let (Some(dimension), Some(at)) = (player.dimension(host), player.entity().position(host)) {
             levels.entry(dimension.to_string()).or_default().players.push(at.map(|n| n.floor() as i32));
         }
     }
+    levels.values_mut().for_each(|level| level.cloth = cloth);
     levels.retain(|dimension, around| {
         let Some(level) = host.level(dimension) else {
             return false;
@@ -105,7 +115,8 @@ pub fn look(wake: &Mutex<Wake>, host: &mut dyn ServerHost, blocks: &[BlockKey]) 
 fn settle(level: &mut Served<'_>, around: &mut Around) {
     let mut cells = around.loose.clone();
     for player in &around.players {
-        let (low, high) = (player.map(|n| n - NEAR), player.map(|n| n + NEAR + 1));
+        let reach = around.cloth.reach();
+        let (low, high) = (player.map(|n| n - reach), player.map(|n| n + reach + 1));
         let found = level.level.block_entities(level.host, low, high).unwrap_or_default();
         cells.extend(found.into_iter().filter(|found| found.id == KIND).map(|found| found.pos));
     }
@@ -125,8 +136,9 @@ fn settle(level: &mut Served<'_>, around: &mut Around) {
 /// Las cortinas que se colocaron con una versión anterior del mod no tienen entidad de bloque, y la
 /// consiguen con el primer cambio.
 fn renew(level: &mut Served<'_>, around: &mut Around, blocks: &[BlockKey]) {
+    let reach = Level::Full.reach();
     let chunks = |player: &Pos| {
-        let [x, z] = [player[0], player[2]].map(|n| (n - NEAR) >> 4..=(n + NEAR) >> 4);
+        let [x, z] = [player[0], player[2]].map(|n| (n - reach) >> 4..=(n + reach) >> 4);
         x.flat_map(move |x| z.clone().map(move |z| [x, z]))
     };
     let new: BTreeSet<[i32; 2]> =
@@ -184,7 +196,8 @@ mod tests {
     use super::*;
 
     fn around(players: &[Pos], loose: &[Pos]) -> Around {
-        Around { players: players.to_vec(), loose: loose.iter().copied().collect(), ..Around::default() }
+        let loose = loose.iter().copied().collect();
+        Around { players: players.to_vec(), loose, ..Around::default() }
     }
 
     #[test]
@@ -194,14 +207,22 @@ mod tests {
         let chosen: Vec<Pos> = level.chosen(closed.into_iter()).into_iter().collect();
         assert_eq!(chosen, [[32, 64, 0], [36, 64, 0], [468, 70, 9]]);
         assert!(around(&[], &[[0, 0, 0]]).chosen([[0, 0, 0]].into_iter()).is_empty());
+
+        let less = Around { cloth: Level::Reduced, ..around(&[[0, 64, 0]], &[[20, 64, 0], [30, 64, 0]]) };
+        let chosen = less.chosen([[9, 64, 0], [18, 64, 0], [20, 64, 0], [30, 64, 0]].into_iter());
+        assert_eq!(chosen.into_iter().collect::<Vec<Pos>>(), [[9, 64, 0], [20, 64, 0]]);
+        let none = Around { cloth: Level::Minimal, ..around(&[[0, 64, 0]], &[[1, 64, 0]]) };
+        assert!(none.chosen([[0, 64, 0], [1, 64, 0]].into_iter()).is_empty());
     }
 
     #[test]
     fn only_the_nearest_ones_are_loose() {
-        let level = around(&[[0, 0, 0]], &[]);
-        let closed = (0..30).flat_map(|x| (0..30).map(move |y| [x, y, 3]));
-        let chosen = level.chosen(closed);
-        assert_eq!(chosen.len(), MOST);
-        assert!(chosen.iter().all(|pos| level.away(*pos) <= 20));
+        let closed = || (0..30).flat_map(|x| (0..30).map(move |y| [x, y, 3]));
+        for (cloth, away) in [(Level::Full, 20), (Level::Reduced, 11)] {
+            let level = Around { cloth, ..around(&[[0, 0, 0]], &[]) };
+            let chosen = level.chosen(closed());
+            assert_eq!(chosen.len(), cloth.most());
+            assert!(chosen.iter().all(|pos| level.away(*pos) <= away));
+        }
     }
 }

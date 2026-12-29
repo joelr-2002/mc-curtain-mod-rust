@@ -159,13 +159,16 @@ impl Wind {
     }
 }
 
-/// Lo que se nota el viento en la tela que está en `point`, vista desde `camera`, en bloques: lejos se
-/// queda quieta, igual que la que ya no se anima.
-pub fn in_sight(point: [f64; 3], camera: [f64; 3]) -> f32 {
-    const STILL: f64 = 28.0;
-    const MOVING: f64 = 18.0;
+/// Lo que se nota el viento en la tela que está en `point`, vista desde `camera`, en bloques: entero
+/// hasta la primera distancia de `sight` y nada a partir de la segunda. Lejos se queda quieta, igual que
+/// la que ya no se anima.
+pub fn in_sight(point: [f64; 3], camera: [f64; 3], sight: [f64; 2]) -> f32 {
+    let [near, far] = sight;
+    if near >= far {
+        return 0.0;
+    }
     let away = (0..3).map(|n| (point[n] - camera[n]).powi(2)).sum::<f64>().sqrt();
-    crate::touch::smooth(((STILL - away) / (STILL - MOVING)) as f32)
+    crate::touch::smooth(((far - away) / (far - near)) as f32)
 }
 
 #[cfg(test)]
@@ -262,7 +265,8 @@ mod tests {
 
     #[test]
     fn it_calms_down_far_away() {
-        assert_eq!(in_sight([0.0; 3], [0.0, 0.0, 10.0]), 1.0);
-        assert_eq!(in_sight([0.0; 3], [0.0, 30.0, 0.0]), 0.0);
+        let seen = |away, sight| in_sight([0.0; 3], [0.0, away, 0.0], sight);
+        assert_eq!([10.0, 30.0].map(|away| seen(away, [18.0, 28.0])), [1.0, 0.0]);
+        assert_eq!(seen(0.0, [0.0; 2]), 0.0);
     }
 }

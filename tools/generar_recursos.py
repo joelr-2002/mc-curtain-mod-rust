@@ -589,12 +589,32 @@ VARIANTS = {
 }
 
 
+# Los textos del ajuste, en el orden de OPTIONS de src/quality.rs.
+SETTING = {
+    "en_us": ("Curtain movement",
+              "How much curtains move with the wind and with whatever walks through them. Automatic follows your "
+              "video settings and eases off if curtains slow the game down. Minimal only moves them when they open "
+              "or close.",
+              ("Automatic", "Full", "Reduced", "Minimal")),
+    "es_es": ("Movimiento de las cortinas",
+              "Cuánto se mueven las cortinas con el viento y con quien las cruza. En automático depende de tus "
+              "opciones gráficas, y se reduce si las cortinas hacen que el juego vaya lento. En mínimo solo se "
+              "mueven al abrirse y al cerrarse.",
+              ("Automático", "Completo", "Reducido", "Mínimo")),
+}
+
+
 def write_texts():
     def lang(code, title, block, opens, closes):
         texts = {"itemGroup.%s.cortinas" % ID: title}
         texts.update(("block.%s.%s_curtain" % (ID, color), block(color, i)) for i, color in enumerate(COLORS))
         texts["subtitles.%s.curtain.open" % ID] = opens
         texts["subtitles.%s.curtain.close" % ID] = closes
+        label, tooltip, options = SETTING.get(code, SETTING["es_es"])
+        setting = "%s.options.movement" % ID
+        texts.update({setting: label, setting + ".tooltip": tooltip})
+        texts.update(("%s.%s" % (setting, key), option)
+                     for key, option in zip(("auto", "full", "reduced", "minimal"), options))
         write_json(ASSETS / "lang" / (code + ".json"), texts)
 
     lang("en_us", "Curtains", lambda _, i: ENGLISH[i] + " Curtain", "Curtain opens", "Curtain closes")

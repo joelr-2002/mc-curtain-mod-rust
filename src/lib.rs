@@ -3,7 +3,8 @@
 //!
 //! La tela que se mueve la dibuja `draw.rs`, con la forma que dan `motion.rs` (cómo se corre),
 //! `touch.rs` (cómo se aparta al paso de quien la cruza) y `wind.rs` a los trozos de `cloth.rs`. Qué
-//! cortinas la tienen suelta lo decide el servidor, en `wake.rs`.
+//! cortinas la tienen suelta lo decide el servidor, en `wake.rs`, y cuánto se mueve según el ordenador,
+//! `quality.rs`.
 //!
 //! Los bloques se declaran en `data/cortinas/horizon/block/`, que escribe
 //! `tools/generar_recursos.py`.
@@ -11,6 +12,7 @@ mod cloth;
 mod curtain;
 mod draw;
 mod motion;
+mod quality;
 mod touch;
 mod wake;
 mod wind;
@@ -20,13 +22,14 @@ use draw::{ClothPart, DARTS, GHOSTS, Kinds, View};
 use mod_api::{
     self, BlockClick, BlockFace, BlockKey, BlockMetadata, BlockPart, BlockPos, BlockState, BlockStates,
     BlockUpdateFlags, CanBeConnectedToEvent, ClientBlockChangedEvent, ClientHost, ClientLevelUnloadEvent,
-    ClientTickPostEvent, Direction, EntityTypeKey, FireOddsEvent, Flow, Hooks, Host, HostBlockStates, HostSide, InteractionResult,
-    IsPathfindableEvent, LevelHost, LevelRef, LevelTicksHost, LevelWriteHost, LightLayer, MirrorEvent,
-    NeighborChangedV2Event, OnPlaceEvent, PathComputationType, PlacementSource, Registrar, RegistrationContext,
-    RotateEvent, ServerHost, ServerStoppedEvent, ServerTickEvent, ServerTickPhase, SetPlacedByEvent, SoundSource,
-    StateForPlacementEvent, StructureMirror, StructureRotation, TickBlockEvent, UpdateShapeEvent, UseItemOnBlockEvent,
-    UsePhase, WorldgenHost,
+    ClientTickPostEvent, Direction, EntityTypeKey, FireOddsEvent, Flow, Hooks, Host, HostBlockStates, HostSide,
+    InteractionResult, IsPathfindableEvent, LevelHost, LevelRef, LevelTicksHost, LevelWriteHost, LightLayer,
+    MirrorEvent, NeighborChangedV2Event, OnPlaceEvent, PathComputationType, PlacementSource, Registrar,
+    RegistrationContext, RotateEvent, ServerHost, ServerStoppedEvent, ServerTickEvent, ServerTickPhase,
+    SetPlacedByEvent, SettingSpec, SoundSource, StateForPlacementEvent, StructureMirror, StructureRotation,
+    TickBlockEvent, UpdateShapeEvent, UseItemOnBlockEvent, UsePhase, WorldgenHost,
 };
+use quality::Level;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use wake::Wake;
 
@@ -43,6 +46,8 @@ struct Mod {
     view: Arc<Mutex<View>>,
     /// Las que tienen la tela suelta, en el servidor.
     wake: Arc<Mutex<Wake>>,
+    /// Lo que se mueve la tela para quien juega aquí. Si además lleva la partida, el servidor lo sabe.
+    own: Mutex<Level>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -67,10 +72,20 @@ impl Hooks for Mod {
         let part = ClothPart { view: self.view.clone(), kinds };
         registrar.block_entity_part(&cloth, part).expect("el tipo es de este mod");
         let _ = self.blocks.set(blocks);
+
+        let text = |name: &str| format!("cortinas.options.{}{name}", quality::SETTING);
+        let options = quality::OPTIONS.map(|option| text(&format!(".{option}")));
+        let movement = SettingSpec::choice(quality::SETTING, text(""), options, 0).tooltip(text(".tooltip"));
+        // Un servidor no tiene ajustes que enseñar.
+        let _ = registrar.register_setting(movement);
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
-        lock(&self.view).keep_models(host);
+        let mut view = lock(&self.view);
+        view.keep_models(host);
+        if let Some(level) = view.tune(host) {
+            *lock(&self.own) = level;
+        }
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
@@ -84,11 +99,13 @@ impl Hooks for Mod {
 
     fn client_level_unload(&self, _: &mut dyn ClientHost, _: &mut ClientLevelUnloadEvent<'_>) {
         lock(&self.view).leave();
+        *lock(&self.own) = Level::default();
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
         if let (ServerTickPhase::ServerTickEnd { .. }, Some(blocks)) = (&event.phase, self.blocks.get()) {
-            wake::look(&self.wake, host, blocks);
+            let own = *lock(&self.own);
+            wake::look(&self.wake, host, blocks, own);
         }
     }
 

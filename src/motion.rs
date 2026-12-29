@@ -78,6 +78,8 @@ pub struct Moment {
     /// La hora del mundo, en ticks.
     pub now: f64,
     pub camera: [f64; 3],
+    /// Hasta dónde se nota el viento, con [`wind::in_sight`].
+    pub sight: [f64; 2],
     /// Lo que llueve y lo que truena, de 0 a 1.
     pub rain: f32,
     pub thunder: f32,
@@ -197,7 +199,7 @@ impl Stage {
         let place = self.place(pos, piece, room, moment.time)?;
         let whole = self.wholes.get(&place.whole)?;
         let open = self.openness(pos, piece, moment.now);
-        Some(Shape::new(pos, place, open, whole, &wind, moment.camera, self.touch.contacts()))
+        Some(Shape::new(pos, place, open, whole, &wind, &moment, self.touch.contacts()))
     }
 
     /// Las piezas de la cortina que están encima o debajo de la de `pos`, y ella misma.
@@ -333,7 +335,7 @@ impl Shape {
         open: f32,
         whole: &Whole,
         wind: &Wind,
-        camera: [f64; 3],
+        moment: &Moment,
         contacts: &[touch::Contact],
     ) -> Self {
         let Place { piece, left, right, above, .. } = place;
@@ -385,7 +387,8 @@ impl Shape {
             let (sin, cos) = turn.sin_cos();
             let z = cloth::axis(hang);
             let local = [x * cos + z * sin + by[0], y, z * cos - x * sin + by[2]];
-            wind::in_sight([0, 1, 2].map(|n| f64::from(pos[n]) + f64::from(local[n]) / 16.0), camera)
+            let point = [0, 1, 2].map(|n| f64::from(pos[n]) + f64::from(local[n]) / 16.0);
+            wind::in_sight(point, moment.camera, moment.sight)
         };
         let seen = if blown > 0.0 { [16.0, 0.0].map(|y| [0.0, 16.0].map(|x| sight(x, y))) } else { [[0.0; 2]; 2] };
         let windy = blown > 0.0 && seen.iter().flatten().any(|n| *n > 0.0);
@@ -528,7 +531,8 @@ mod tests {
         }
 
         fn frame(&mut self, now: f64, walkers: &[Walker]) -> BTreeMap<Pos, Shape> {
-            let moment = Moment { time: now, now, camera: [0.5, 1.6, 3.0], rain: 0.0, thunder: 0.0 };
+            let (camera, sight) = ([0.5, 1.6, 3.0], [18.0, 28.0]);
+            let moment = Moment { time: now, now, camera, sight, rain: 0.0, thunder: 0.0 };
             self.stage.advance(moment, walkers);
             let mut stage = std::mem::take(&mut self.stage);
             let drawn = self.cells.iter().filter(|(pos, piece)| stage.draws(**pos, **piece));

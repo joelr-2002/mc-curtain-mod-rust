@@ -17,5 +17,11 @@
   "block.cortinas.red_curtain": "Red Curtain",
   "block.cortinas.black_curtain": "Black Curtain",
   "subtitles.cortinas.curtain.open": "Curtain opens",
-  "subtitles.cortinas.curtain.close": "Curtain closes"
+  "subtitles.cortinas.curtain.close": "Curtain closes",
+  "cortinas.options.movement": "Curtain movement",
+  "cortinas.options.movement.tooltip": "How much curtains move with the wind and with whatever walks through them. Automatic follows your video settings and eases off if curtains slow the game down. Minimal only moves them when they open or close.",
+  "cortinas.options.movement.auto": "Automatic",
+  "cortinas.options.movement.full": "Full",
+  "cortinas.options.movement.reduced": "Reduced",
+  "cortinas.options.movement.minimal": "Minimal"
 }

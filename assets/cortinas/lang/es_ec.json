@@ -17,5 +17,11 @@
   "block.cortinas.red_curtain": "Cortina roja",
   "block.cortinas.black_curtain": "Cortina negra",
   "subtitles.cortinas.curtain.open": "Se abre una cortina",
-  "subtitles.cortinas.curtain.close": "Se cierra una cortina"
+  "subtitles.cortinas.curtain.close": "Se cierra una cortina",
+  "cortinas.options.movement": "Movimiento de las cortinas",
+  "cortinas.options.movement.tooltip": "Cuánto se mueven las cortinas con el viento y con quien las cruza. En automático depende de tus opciones gráficas, y se reduce si las cortinas hacen que el juego vaya lento. En mínimo solo se mueven al abrirse y al cerrarse.",
+  "cortinas.options.movement.auto": "Automático",
+  "cortinas.options.movement.full": "Completo",
+  "cortinas.options.movement.reduced": "Reducido",
+  "cortinas.options.movement.minimal": "Mínimo"
 }

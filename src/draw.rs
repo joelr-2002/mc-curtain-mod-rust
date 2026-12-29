@@ -5,6 +5,7 @@
 use crate::cloth::{self, Face, Fold, Patch, Pose, Sheet};
 use crate::curtain::{Curtain, Facing, Hang, Pos, World};
 use crate::motion::{Moment, Stage};
+use crate::quality::{self, Graphics, Level, Tuner};
 use crate::touch::{Body, Walker};
 use crate::wind::Around;
 use crate::{COLORS, Look, Room, Shown, lock, read};
@@ -21,12 +22,11 @@ use std::sync::{Arc, Mutex};
 /// Hasta dónde se ve la tela, en bloques: más de lo que el juego llega a enseñar.
 const SIGHT: f64 = 1024.0;
 
-/// Hasta dónde se busca a quien pueda apartar la tela, en bloques, y cada cuánto, en ticks.
-const NEAR: f64 = 32.0;
+/// Cada cuánto se busca a quien pueda apartar la tela, en ticks.
 const SEEK: f64 = 3.0;
 
-/// Cuántos pueden apartarla a la vez, además de los jugadores.
-const CROWD: usize = 40;
+/// Cada cuánto se mira si el juego va bien, en ticks.
+const SECOND: u32 = 20;
 
 /// A partir de cuántas veces más alto que ancho va alguien de pie.
 const UPRIGHT: f32 = 2.4;
@@ -58,9 +58,6 @@ struct Passer {
     rider: Option<EntityRef>,
 }
 
-/// Lo que se da por buena la luz de una pieza, en ticks.
-const LIT: f64 = 5.0;
-
 /// Las piezas de las que se recuerda la luz, como mucho.
 const REMEMBERED: usize = 16384;
 
@@ -87,6 +84,15 @@ struct Models {
 #[derive(Default)]
 pub struct View {
     pub stage: Stage,
+    /// Cuánto se mueve la tela y cómo se elige.
+    level: Level,
+    tuner: Tuner,
+    ticks: u32,
+    /// Desde dónde se miraba la última vez que se eligió.
+    looked: Option<([f64; 3], [f32; 2])>,
+    /// Las piezas sueltas que van en este fotograma, y las que ha llegado a haber en uno.
+    loose: usize,
+    most: usize,
     /// Los modelos, en el orden de [`SETS`].
     models: Vec<Models>,
     /// Quienes pueden apartar la tela, y cuándo se buscaron.
@@ -121,9 +127,38 @@ impl View {
         }
     }
 
+    /// Una vez por segundo, elige cuánto se mueve la tela.
+    pub fn tune(&mut self, host: &dyn ClientHost) -> Option<Level> {
+        self.ticks = (self.ticks + 1) % SECOND;
+        // Los ajustes solo se pueden leer dentro de un mundo.
+        if self.ticks != 1 || host.client_session().client_level().is_none() {
+            return None;
+        }
+        let options = host.graphics_options();
+        let graphics = Graphics {
+            particles: options.particles,
+            smooth_lighting: options.smooth_lighting,
+            entity_distance: options.entity_distance,
+            // El tope es no tener límite.
+            limit: (options.max_fps < 260).then_some(options.max_fps as f32),
+        };
+        let looks = host.camera().map(|camera| (camera.position, [camera.yaw, camera.pitch]));
+        let pieces = std::mem::take(&mut self.most);
+        // Con nadie a los mandos el juego baja el ritmo él solo: eso no es ir lento.
+        if std::mem::replace(&mut self.looked, looks) != looks
+            && let Some(stats) = host.client_session().client_frame_stats()
+        {
+            self.tuner.second(graphics, stats.fps, pieces);
+        }
+        let chosen = host.setting_choice(quality::SETTING).and_then(Level::chosen);
+        self.level = chosen.unwrap_or_else(|| self.tuner.level(graphics));
+        Some(self.level)
+    }
+
     /// Olvida el nivel que se veía.
     pub fn leave(&mut self) {
-        *self = Self { models: std::mem::take(&mut self.models), ..Self::default() };
+        let (models, tuner) = (std::mem::take(&mut self.models), std::mem::take(&mut self.tuner));
+        *self = Self { models, tuner, level: self.level, ..Self::default() };
     }
 
     fn piece(&mut self, host: &dyn Host, state: BlockState) -> Option<(Curtain, usize)> {
@@ -137,6 +172,11 @@ impl View {
 
     /// Quienes pueden apartar la tela cerca de la cámara, donde se ven en este fotograma.
     fn walkers(&mut self, host: &dyn ClientHost, level: LevelRef, kinds: &Kinds, at: Glance) -> Vec<Walker> {
+        if self.level == Level::Minimal {
+            self.passers.clear();
+            self.sought = None;
+            return Vec::new();
+        }
         if self.sought.is_none_or(|sought| at.time < sought || at.time >= sought + SEEK) {
             self.sought = Some(at.time);
             self.passers = self.seek(host, level, kinds, at.camera);
@@ -157,7 +197,8 @@ impl View {
 
     /// Busca a quienes pueden apartar la tela alrededor de `camera`.
     fn seek(&self, host: &dyn ClientHost, level: LevelRef, kinds: &Kinds, camera: [f64; 3]) -> Vec<Passer> {
-        let found = level.entities_in(host, camera.map(|n| n - NEAR), camera.map(|n| n + NEAR)).unwrap_or_default();
+        let near = f64::from(self.level.reach());
+        let found = level.entities_in(host, camera.map(|n| n - near), camera.map(|n| n + near)).unwrap_or_default();
         // Quien mira la partida desde fuera atraviesa la tela sin tocarla. De los demás jugadores
         // solo se sabe si hay alguno así y a quién no se ve.
         let own = host.local_player();
@@ -205,7 +246,7 @@ impl View {
         }
         passers.sort_by(|a, b| a.0.total_cmp(&b.0));
         let players = passers.iter().take_while(|(_, passer)| passer.player).count();
-        passers.truncate(players + CROWD);
+        passers.truncate(players + self.level.crowd());
         passers.into_iter().map(|(_, passer)| passer).collect()
     }
 
@@ -245,7 +286,7 @@ impl View {
         }
         // Que no se miren todas en el mismo fotograma.
         let spread = f64::from((pos[0] * 7 + pos[1] * 3 + pos[2] * 5).rem_euclid(8)) / 8.0;
-        self.lights.insert((pos, front), (light, time + LIT * (0.6 + 0.4 * spread)));
+        self.lights.insert((pos, front), (light, time + self.level.lit() * (0.6 + 0.4 * spread)));
         light
     }
 
@@ -452,7 +493,9 @@ impl BlockEntityPart for ClothPart {
             let walkers = view.walkers(host, level, &self.kinds, glance);
             let (rain, thunder) = level.weather(host).unwrap_or_default();
             let now = event.draw.game_time() as f64 + f64::from(glance.partial);
-            view.stage.advance(Moment { time: glance.time, now, camera: glance.camera, rain, thunder }, &walkers);
+            let (Glance { time, camera, .. }, sight) = (glance, view.level.sight());
+            view.stage.advance(Moment { time, now, camera, sight, rain, thunder }, &walkers);
+            view.most = view.most.max(std::mem::take(&mut view.loose));
             let resources = host.block_sprites_version();
             if view.resources != resources {
                 view.resources = resources;
@@ -471,11 +514,18 @@ impl BlockEntityPart for ClothPart {
         let Some(shape) = view.stage.shape(pos, piece, &around) else {
             return;
         };
+        // Si la tela no se mueve más que al abrirse, vale lo mismo hasta que cambie el bloque o su luz. La
+        // de una que cuelga en medio no se la da su bloque, que está a oscuras.
+        let kept = view.level == Level::Minimal
+            && piece.hang == Hang::Wall
+            && !piece.open
+            && shape.open() <= 0.0
+            && shape.is_still();
+        view.loose += usize::from(!kept);
         // Se dibujan solo las caras que dan a la cámara.
         let depth = cloth::along(piece.facing, glance.camera)[1] - cloth::corner(piece.facing, pos)[1];
         let front = depth < f64::from(cloth::axis(piece.hang));
-        let light = view.light(&level, pos, piece, front, shape.open() > 0.0, glance.time);
-        event.draw.set_light(light);
+        let sides = if kept { vec![true, false] } else { vec![front] };
         // Los shaders oscurecen cada cara a su manera; sin ellos, como las del bloque.
         event.draw.set_shade(false);
         let shaders = host.shader_pack_active();
@@ -488,7 +538,7 @@ impl BlockEntityPart for ClothPart {
         // Tapa siempre el bloque de detrás y, si cuelga en medio del suyo, también el de delante. Cada cara
         // se ve solo desde el lado de la cortina.
         let mut wall = |toward| view.wall(host, &level, event, Wall { toward, tint: tints[0].1, shaders });
-        if depth < 16.0 {
+        if kept || depth < 16.0 {
             wall(piece.facing);
         }
         if depth > 0.0 && piece.hang == Hang::Center {
@@ -498,27 +548,34 @@ impl BlockEntityPart for ClothPart {
         let (angle, by) = cloth::turn(piece.facing);
         let mut whole = PartPose::offset(by[0], by[1], by[2]);
         whole.y_rot = angle;
-        let mut parts = vec![PartOverride::new(0, whole, true)];
-        let sheet = shape.sheet(front);
-        if !shape.is_still() {
-            let mut poses = Vec::new();
-            sheet.poses(&shape, &mut poses);
-            parts.extend(poses.iter().map(pose));
-        }
-        let sprite = |kind: &str, hem: bool| {
-            format!("cortinas:block/{}_curtain{kind}{}", COLORS[color], if hem { "_hem" } else { "" })
-        };
-        let (extended, gathered) = (sprite("", sheet.hem), sprite("_gathered", sheet.hem));
-        let folds: Vec<_> = shape.folds(front).collect();
-        for (set, tint) in tints {
-            let Some(models) = view.models.get(*set) else {
-                return;
-            };
-            event.draw.kept_model(models.sheets[sheet.index()], &parts, &extended, *tint);
-            for (fold, at) in &folds {
-                let parts = [PartOverride::new(0, whole, true), pose(at)];
-                event.draw.kept_model(models.folds[fold.index()], &parts, &gathered, *tint);
+        for front in sides {
+            let light = view.light(&level, pos, piece, front, shape.open() > 0.0, glance.time);
+            event.draw.set_light(light);
+            let mut parts = vec![PartOverride::new(0, whole, true)];
+            let sheet = shape.sheet(front);
+            if !shape.is_still() {
+                let mut poses = Vec::new();
+                sheet.poses(&shape, &mut poses);
+                parts.extend(poses.iter().map(pose));
             }
+            let sprite = |kind: &str, hem: bool| {
+                format!("cortinas:block/{}_curtain{kind}{}", COLORS[color], if hem { "_hem" } else { "" })
+            };
+            let (extended, gathered) = (sprite("", sheet.hem), sprite("_gathered", sheet.hem));
+            let folds: Vec<_> = shape.folds(front).collect();
+            for (set, tint) in tints {
+                let Some(models) = view.models.get(*set) else {
+                    return;
+                };
+                event.draw.kept_model(models.sheets[sheet.index()], &parts, &extended, *tint);
+                for (fold, at) in &folds {
+                    let parts = [PartOverride::new(0, whole, true), pose(at)];
+                    event.draw.kept_model(models.folds[fold.index()], &parts, &gathered, *tint);
+                }
+            }
+        }
+        if kept {
+            event.draw.keep();
         }
     }
 }
