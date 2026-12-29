@@ -5,7 +5,7 @@
 use crate::cloth::{self, Face, Fold, Patch, Pose, Sheet};
 use crate::curtain::{Curtain, Facing, Hang, Pos, World};
 use crate::motion::{Moment, Stage};
-use crate::touch::Walker;
+use crate::touch::{Body, Walker};
 use crate::wind::Around;
 use crate::{COLORS, Look, Room, Shown, lock, read};
 use mod_api::{
@@ -21,9 +21,42 @@ use std::sync::{Arc, Mutex};
 /// Hasta dónde se ve la tela, en bloques: más de lo que el juego llega a enseñar.
 const SIGHT: f64 = 1024.0;
 
-/// Hasta dónde se busca a los jugadores, en bloques, y cada cuánto, en ticks.
+/// Hasta dónde se busca a quien pueda apartar la tela, en bloques, y cada cuánto, en ticks.
 const NEAR: f64 = 32.0;
-const SEEK: f64 = 5.0;
+const SEEK: f64 = 3.0;
+
+/// Cuántos pueden apartarla a la vez, además de los jugadores.
+const CROWD: usize = 40;
+
+/// A partir de cuántas veces más alto que ancho va alguien de pie.
+const UPRIGHT: f32 = 2.4;
+
+/// Los que no mueven la tela aunque estén en ella: no tienen cuerpo o cuelgan de un bloque.
+pub const GHOSTS: [&str; 16] = [
+    "area_effect_cloud", "block_display", "end_crystal", "ender_dragon", "evoker_fangs", "experience_orb",
+    "glow_item_frame", "interaction", "item_display", "item_frame", "leash_knot", "lightning_bolt", "marker",
+    "ominous_item_spawner", "painting", "text_display",
+];
+
+/// Los que solo la mueven al pasar: una flecha clavada en la pared no la deja abierta.
+pub const DARTS: [&str; 3] = ["arrow", "spectral_arrow", "trident"];
+
+/// Los tipos de entidad que hay que distinguir.
+pub struct Kinds {
+    pub player: EntityTypeKey,
+    pub ghosts: Vec<EntityTypeKey>,
+    pub darts: Vec<EntityTypeKey>,
+}
+
+/// Alguien que puede apartar la tela.
+#[derive(Clone, Copy)]
+struct Passer {
+    entity: EntityRef,
+    player: bool,
+    /// Lo que mide, si no cambia de un fotograma a otro.
+    size: Option<[f32; 2]>,
+    rider: Option<EntityRef>,
+}
 
 /// Lo que se da por buena la luz de una pieza, en ticks.
 const LIT: f64 = 5.0;
@@ -56,8 +89,8 @@ pub struct View {
     pub stage: Stage,
     /// Los modelos, en el orden de [`SETS`].
     models: Vec<Models>,
-    /// Los jugadores que hay cerca, y cuándo se buscaron.
-    players: Vec<EntityRef>,
+    /// Quienes pueden apartar la tela, y cuándo se buscaron.
+    passers: Vec<Passer>,
     sought: Option<f64>,
     /// La luz de cada pieza, vista por delante o por detrás, y hasta cuándo vale.
     lights: HashMap<(Pos, bool), (u32, f64)>,
@@ -102,31 +135,78 @@ impl View {
         })
     }
 
-    /// Los jugadores de alrededor de `camera`, donde se ven en este fotograma.
-    fn walkers(&mut self, host: &dyn ClientHost, level: LevelRef, player: EntityTypeKey, at: Glance) -> Vec<Walker> {
+    /// Quienes pueden apartar la tela cerca de la cámara, donde se ven en este fotograma.
+    fn walkers(&mut self, host: &dyn ClientHost, level: LevelRef, kinds: &Kinds, at: Glance) -> Vec<Walker> {
         if self.sought.is_none_or(|sought| at.time < sought || at.time >= sought + SEEK) {
             self.sought = Some(at.time);
-            let near = level.entities_in(host, at.camera.map(|n| n - NEAR), at.camera.map(|n| n + NEAR));
-            self.players = near.unwrap_or_default();
-            // Quien mira la partida desde fuera atraviesa la tela sin tocarla. De los demás jugadores
-            // solo se sabe si hay alguno así y a quién no se ve.
-            let own = host.local_player();
-            let listed = host.client_session().client_tab_list().map_or_else(Vec::new, |list| list.entries);
-            let watched = listed.iter().any(|listed| listed.game_mode == GameMode::Spectator);
-            self.players.retain(|entity| {
-                let watches = match own.filter(|own| own.entity() == *entity) {
+            self.passers = self.seek(host, level, kinds, at.camera);
+        }
+        let body = |passer: &Passer, entity: EntityRef, size: Option<[f32; 2]>| {
+            let size = size.or_else(|| measure(host, entity))?;
+            Some(Body { size, upright: passer.player || size[1] > UPRIGHT * size[0] })
+        };
+        let walker = |passer: &Passer| {
+            let feet = passer.entity.position_at(host, at.partial)?;
+            let rider = passer.rider.and_then(|rider| {
+                Some((rider.position_at(host, at.partial)?[1], body(passer, rider, None)?))
+            });
+            Some(Walker { id: passer.entity.id(), feet, body: body(passer, passer.entity, passer.size)?, rider })
+        };
+        self.passers.iter().filter_map(walker).collect()
+    }
+
+    /// Busca a quienes pueden apartar la tela alrededor de `camera`.
+    fn seek(&self, host: &dyn ClientHost, level: LevelRef, kinds: &Kinds, camera: [f64; 3]) -> Vec<Passer> {
+        let found = level.entities_in(host, camera.map(|n| n - NEAR), camera.map(|n| n + NEAR)).unwrap_or_default();
+        // Quien mira la partida desde fuera atraviesa la tela sin tocarla. De los demás jugadores
+        // solo se sabe si hay alguno así y a quién no se ve.
+        let own = host.local_player();
+        let listed = host.client_session().client_tab_list().map_or_else(Vec::new, |list| list.entries);
+        let watched = listed.iter().any(|listed| listed.game_mode == GameMode::Spectator);
+        let mut passers: Vec<(f64, Passer)> = Vec::new();
+        for entity in found {
+            let Some(at) = entity.position(host) else {
+                continue;
+            };
+            // Lo que va deprisa, como una flecha, llega antes de que se vuelva a mirar.
+            let ahead = |time: f64| {
+                let speed = entity.velocity(host).unwrap_or_default();
+                std::array::from_fn(|n| at[n] + time * speed[n])
+            };
+            if !self.stage.is_near(at) && ![4.0, 8.0].into_iter().any(|time| self.stage.is_near(ahead(time))) {
+                continue;
+            }
+            let Some(kind) = entity.kind(host) else {
+                continue;
+            };
+            let player = kind == kinds.player;
+            let watches = player
+                && match own.filter(|own| own.entity() == entity) {
                     Some(own) => own.is_spectator(host) == Some(true),
                     None => watched && entity.is_invisible(host) == Some(true),
                 };
-                entity.kind(host) == Some(player) && !watches
-            });
+            let stuck = || {
+                let before = entity.previous_position(host).unwrap_or(at);
+                (0..3).all(|n| (at[n] - before[n]).abs() < 0.01)
+            };
+            if watches || kinds.ghosts.contains(&kind) || (kinds.darts.contains(&kind) && stuck()) {
+                continue;
+            }
+            // Quien va montado pasa a la vez que su montura.
+            if let Some(mount) = entity.vehicle(host)
+                && let Some((_, mount)) = passers.iter_mut().find(|(_, other)| other.entity == mount)
+            {
+                mount.rider = Some(entity);
+                continue;
+            }
+            let size = if player { None } else { measure(host, entity) };
+            let away: f64 = (0..3).map(|n| (at[n] - camera[n]).powi(2)).sum();
+            passers.push((if player { 0.0 } else { away }, Passer { entity, player, size, rider: None }));
         }
-        let walker = |entity: &EntityRef| {
-            let feet = entity.position_at(host, at.partial)?;
-            let [low, high] = entity.bounding_box(host)?;
-            Some(Walker { id: entity.id(), feet, size: [(high[0] - low[0]) as f32, (high[1] - low[1]) as f32] })
-        };
-        self.players.iter().filter_map(walker).collect()
+        passers.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let players = passers.iter().take_while(|(_, passer)| passer.player).count();
+        passers.truncate(players + CROWD);
+        passers.into_iter().map(|(_, passer)| passer).collect()
     }
 
     /// La luz de la pieza de `pos`, vista por delante o por detrás. Una cara no puede ir de una luz a
@@ -217,6 +297,12 @@ impl View {
             event.draw.quad(&face.texture, corners, uv, own.map_or(side.tint, |own| multiply(own, side.tint)));
         }
     }
+}
+
+/// El ancho y el alto de `entity`, en bloques.
+fn measure(host: &dyn ClientHost, entity: EntityRef) -> Option<[f32; 2]> {
+    let [low, high] = entity.bounding_box(host)?;
+    Some([0, 1].map(|n| (high[n] - low[n]) as f32))
 }
 
 /// Un lado de una cortina que tapa entera la cara del bloque que toca.
@@ -312,8 +398,7 @@ impl Around for Outlook<'_> {
 /// La entidad de bloque de las cortinas. No guarda nada: solo está para dibujarlas.
 pub struct ClothPart {
     pub view: Arc<Mutex<View>>,
-    /// El tipo de entidad de los jugadores.
-    pub player: EntityTypeKey,
+    pub kinds: Kinds,
 }
 
 #[mod_api::horizon_part]
@@ -364,7 +449,7 @@ impl BlockEntityPart for ClothPart {
         };
         let glance = Glance { camera: camera.position, time: event.draw.animation_time(), partial: event.draw.partial() };
         if view.stage.is_new(glance.time) {
-            let walkers = view.walkers(host, level, self.player, glance);
+            let walkers = view.walkers(host, level, &self.kinds, glance);
             let (rain, thunder) = level.weather(host).unwrap_or_default();
             let now = event.draw.game_time() as f64 + f64::from(glance.partial);
             view.stage.advance(Moment { time: glance.time, now, camera: glance.camera, rain, thunder }, &walkers);

@@ -1,4 +1,5 @@
-//! Cómo se aparta la tela para dejar pasar a un jugador, sin el juego detrás.
+//! Cómo se aparta la tela para dejar pasar a un jugador, a un animal o a una flecha, sin el juego
+//! detrás.
 //!
 //! Quien llega a una cortina cerrada la abre por donde va a cruzarla: la tela se corre por la barra
 //! hacia los dos lados, lo justo para el cuerpo, y se va un poco con él. Al irse, se cierra y se queda
@@ -9,34 +10,49 @@ use crate::curtain::{Curtain, Facing, Hang, Pos};
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
-/// Lo lejos que está el centro de un jugador del plano de la barra, en píxeles, cuando empieza a
-/// apartar la tela y cuando ya la tiene apartada del todo.
-const FAR: f32 = 11.2;
-const NEAR: f32 = 4.8;
+/// Lo que le falta a un cuerpo para llegar al plano de la barra, en píxeles, cuando empieza a apartar
+/// la tela. Cuando llega, ya la tiene apartada del todo.
+const GRAZE: f32 = 6.4;
 
 /// Lo que puede salirse por un extremo de la fila sin dejar de tocarla.
 const OUTSIDE: f64 = 5.0;
 
-/// Lo que se aleja, a lo ancho, de por donde la abrió antes de abrirla por otro sitio.
-const STRAY: f64 = 14.0;
+/// Lo que se aleja, a lo ancho, de por donde la abrió antes de abrirla por otro sitio, por cada píxel
+/// que necesita a cada lado.
+const STRAY: f32 = 1.55;
 
-/// Hasta dónde se nota a cada lado del hueco, y cuánto se puede apretar ahí la tela.
-pub const REACH: f32 = 24.0;
+/// Hasta dónde se nota a cada lado del hueco: como poco esto, y si hace falta sitio para un cuerpo muy
+/// ancho, más. Y cuánto se puede apretar ahí la tela.
+const REACH: f32 = 24.0;
 const SQUEEZE: f32 = 0.7;
 
-/// Lo que se lleva la tela consigo quien la cruza andando.
+/// Lo que se lleva la tela consigo una persona que la cruza andando.
 const PUSH: f32 = 4.5;
 
 /// Más rápido que esto, en bloques por segundo, no camina: lo han llevado a otro sitio.
 const TELEPORT: f64 = 100.0;
 
-/// Un jugador.
+/// Lo más ancho que se hace el hueco, en bloques: a un ghast no hay cortina que le deje pasar.
+const WIDEST: f32 = 3.0;
+
+/// Un cuerpo visto de frente.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    /// Su ancho y su alto, en bloques.
+    pub size: [f32; 2],
+    /// Si va de pie: tiene hombros y cabeza. Si no, es igual de ancho de arriba abajo.
+    pub upright: bool,
+}
+
+/// Quien puede apartar la tela: un jugador, un animal, una vagoneta, un objeto que cae...
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Walker {
     pub id: u32,
-    /// Dónde tiene los pies, y su ancho y su alto, en bloques.
+    /// Dónde tiene los pies, en bloques.
     pub feet: [f64; 3],
-    pub size: [f32; 2],
+    pub body: Body,
+    /// Quien va montado encima, y a qué altura tiene los pies.
+    pub rider: Option<(f64, Body)>,
 }
 
 /// El plano en el que cuelga una cortina.
@@ -86,40 +102,68 @@ impl Spring {
     }
 }
 
-/// Un jugador en una cortina.
+/// Alguien en una cortina.
 #[derive(Clone, Copy, Debug)]
 pub struct Contact {
     who: u32,
     plane: Plane,
     /// El punto de la tela por el que se abre, a lo ancho. Va siempre entre dos tiras.
     split: f64,
-    /// Dónde está el jugador a lo ancho, y a qué altura tiene los pies.
+    /// Dónde está a lo ancho, y a qué altura tiene los pies.
     at: f64,
     feet: f64,
-    /// Lo ancho que es, comparado con uno normal, y lo que mide de alto en píxeles.
-    wide: f32,
-    tall: f32,
+    body: Body,
+    rider: Option<(f64, Body)>,
     /// Lo abierto que está el hueco, de 0 a 1, y lo que la tela se ha ido hacia atrás.
     open: Spring,
     push: Spring,
-    /// Si el jugador sigue ahí.
+    /// Si sigue ahí.
     held: bool,
 }
 
-/// Lo que queda libre a cada lado del centro de un cuerpo de `tall` píxeles de alto, a la altura `y`
-/// sobre sus pies.
-fn body(y: f32, tall: f32) -> f32 {
-    // Los hombros y la cabeza. De los hombros para abajo, la tela cae casi a plomo.
-    const SIDES: [(f32, f32); 5] = [(0.0, 8.0), (0.6, 9.0), (0.82, 9.0), (0.9, 6.5), (1.0, 5.5)];
-    let part = y / tall;
-    if part <= 0.0 {
-        return 8.0 * (y / 10.0).exp();
+impl Body {
+    /// La mitad de su ancho, y su alto, en píxeles.
+    fn half(&self) -> f32 {
+        8.0 * self.size[0].min(WIDEST)
     }
-    SIDES
-        .windows(2)
-        .find(|pair| part <= pair[1].0)
-        .map(|pair| pair[0].1 + (pair[1].1 - pair[0].1) * (part - pair[0].0) / (pair[1].0 - pair[0].0))
-        .unwrap_or_else(|| 5.5 * ((tall - y) / 12.0).exp())
+    fn tall(&self) -> f32 {
+        16.0 * self.size[1]
+    }
+
+    /// Hasta dónde llega a tocar la tela desde su centro, en bloques.
+    pub fn reach(&self) -> f64 {
+        f64::from((self.half() + GRAZE + 1.6) / 16.0)
+    }
+
+    /// Lo que necesita a cada lado de su centro por donde es más ancho.
+    fn widest(&self) -> f32 {
+        if self.upright { 9.0 * self.half() / 4.8 } else { self.half() + 1.5 }
+    }
+
+    /// Lo que necesita a cada lado de su centro a la altura `y` sobre los pies.
+    fn room(&self, y: f32) -> f32 {
+        // Los hombros y la cabeza. De los hombros para abajo, la tela cae casi a plomo.
+        const PERSON: [(f32, f32); 5] = [(0.0, 0.89), (0.6, 1.0), (0.82, 1.0), (0.9, 0.72), (1.0, 0.61)];
+        const LUMP: [(f32, f32); 3] = [(0.0, 0.95), (0.7, 1.0), (1.0, 0.8)];
+        let sides: &[(f32, f32)] = if self.upright { &PERSON } else { &LUMP };
+        let part = y / self.tall().max(0.1);
+        let (first, last) = (sides[0].1, sides[sides.len() - 1].1);
+        let wide = if part <= 0.0 {
+            first * (y / 10.0).exp()
+        } else {
+            sides
+                .windows(2)
+                .find(|pair| part <= pair[1].0)
+                .map(|pair| pair[0].1 + (pair[1].1 - pair[0].1) * (part - pair[0].0) / (pair[1].0 - pair[0].0))
+                .unwrap_or_else(|| last * ((self.tall() - y) / 12.0).exp())
+        };
+        wide * self.widest()
+    }
+
+    /// Lo que empuja la tela al pasar, comparado con una persona.
+    fn weight(&self) -> f32 {
+        (self.size[0] * self.size[1] / (0.6 * 1.8)).sqrt().clamp(0.3, 1.3)
+    }
 }
 
 /// De 0 a 1, arrancando y frenando con suavidad.
@@ -138,9 +182,16 @@ impl Contact {
         self.split
     }
 
+    /// Hasta dónde se nota a cada lado del punto por el que se abre.
+    pub fn reach(&self) -> f32 {
+        let rider = self.rider.map_or(0.0, |(_, body)| body.widest());
+        (1.5 / SQUEEZE * self.body.widest().max(rider)).max(REACH)
+    }
+
     /// Lo que se corre la tela a la altura `height` hacia x = 0 y hacia x = 16.
     pub fn shifts(&self, height: f64) -> [f32; 2] {
-        let room = self.wide * body((height - self.feet) as f32, self.tall);
+        let rider = self.rider.map_or(0.0, |(feet, body)| body.room((height - feet) as f32));
+        let room = self.body.room((height - self.feet) as f32).max(rider);
         let aside = (self.at - self.split) as f32;
         [room - aside, room + aside].map(|shift| (self.open.at * shift).max(0.0))
     }
@@ -148,9 +199,9 @@ impl Contact {
     /// Lo que se va hacia atrás la tela que está a `away` píxeles del hueco, a lo ancho, y cuelga `below`
     /// por debajo de la barra, que está a la altura `bar`.
     pub fn push(&self, away: f32, below: f32, bar: f64) -> f32 {
-        let near = (1.0 - away.abs() / REACH).max(0.0);
+        let near = (1.0 - away.abs() / self.reach()).max(0.0);
         // La barra no se mueve, y lo que hay entre ella y el cuerpo va detrás de él.
-        let body = (bar - self.feet) as f32 - 0.6 * self.tall;
+        let body = (bar - self.feet) as f32 - 0.6 * self.body.tall();
         self.push.at * near * near * (below / (body + 10.0).max(24.0)).clamp(0.0, 1.0)
     }
 
@@ -183,10 +234,10 @@ struct Side {
 }
 
 impl Gap {
-    /// El que se abre en `split` si a cada lado hay `ends` píxeles de tela.
-    pub fn new(split: f32, shifts: [f32; 2], ends: [f32; 2]) -> Self {
+    /// El que se abre en `split` si a cada lado hay `ends` píxeles de tela y se nota hasta `reach`.
+    pub fn new(split: f32, shifts: [f32; 2], ends: [f32; 2], reach: f32) -> Self {
         let side = |n: usize| {
-            let reach = ends[n].clamp(0.01, REACH);
+            let reach = ends[n].clamp(0.01, reach);
             let shift = shifts[n].min(SQUEEZE * reach);
             Side { shift, reach, fade: (SQUEEZE * reach / shift.max(0.001)).clamp(1.0, 2.0) }
         };
@@ -204,14 +255,14 @@ impl Gap {
     }
 }
 
-/// Una fila de cortina al alcance de un jugador: su plano y dónde empieza y acaba a lo ancho.
+/// Una fila de cortina al alcance de alguien: su plano y dónde empieza y acaba a lo ancho.
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
     pub plane: Plane,
     pub ends: [f64; 2],
 }
 
-/// Los jugadores que están tocando las cortinas.
+/// Quienes están tocando las cortinas.
 #[derive(Debug, Default)]
 pub struct Touch {
     /// Dónde estaba cada uno en el fotograma anterior.
@@ -260,7 +311,7 @@ impl Touch {
         let Row { plane, ends: [low, high] } = row;
         let [at, depth, feet] = cloth::along(plane.facing, walker.feet);
         let away = (depth - plane.depth) as f32;
-        let open = smooth((FAR - away.abs()) / (FAR - NEAR));
+        let open = smooth(1.0 - (away.abs() - walker.body.half()) / GRAZE);
         if open <= 0.0 || at < low - OUTSIDE || at > high + OUTSIDE {
             return;
         }
@@ -273,7 +324,7 @@ impl Touch {
             .enumerate()
             .filter(|(_, contact)| mine(contact) && !contact.held)
             .map(|(n, contact)| (n, (contact.split - at).abs()))
-            .filter(|(_, stray)| *stray < STRAY)
+            .filter(|(_, stray)| *stray < f64::from((STRAY * walker.body.widest()).max(4.0)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(n, _)| n)
             .unwrap_or_else(|| {
@@ -287,8 +338,8 @@ impl Touch {
                     split,
                     at,
                     feet,
-                    wide: 1.0,
-                    tall: 1.0,
+                    body: walker.body,
+                    rider: None,
                     // Quien aparece ya dentro la tiene apartada desde el principio.
                     open: Spring { at: if new { open } else { 0.0 }, speed: 0.0 },
                     push: Spring::default(),
@@ -299,9 +350,10 @@ impl Touch {
             });
         let contact = &mut self.contacts[known];
         (contact.at, contact.feet, contact.held) = (at, feet, true);
-        (contact.wide, contact.tall) = (walker.size[0] / 0.6, 16.0 * walker.size[1]);
+        contact.body = walker.body;
+        contact.rider = walker.rider.map(|(feet, body)| (16.0 * feet, body));
         // Andando, se la lleva por delante.
-        wanted[known] = (open, PUSH * open * (onwards as f32 / 40.0).clamp(-1.0, 1.0));
+        wanted[known] = (open, PUSH * walker.body.weight() * open * (onwards as f32 / 40.0).clamp(-1.0, 1.0));
     }
 }
 
@@ -314,9 +366,13 @@ mod tests {
         Row { plane: Plane { facing: Facing::North, hang: Hang::Center, depth: 8.0 }, ends: [0.0, 16.0 * width] }
     }
 
-    /// Un jugador que pasa por x = `at` a los `time` segundos andando a `speed` bloques por segundo.
+    const PERSON: Body = Body { size: [0.6, 1.8], upright: true };
+    const CHICKEN: Body = Body { size: [0.4, 0.7], upright: false };
+    const HORSE: Body = Body { size: [1.4, 1.6], upright: false };
+
+    /// Alguien que pasa por x = `at` a los `time` segundos andando a `speed` bloques por segundo.
     fn walker(at: f64, speed: f64, time: f64) -> Walker {
-        Walker { id: 7, feet: [at, 0.0, 0.5 + speed * time], size: [0.6, 1.8] }
+        Walker { id: 7, feet: [at, 0.0, 0.5 + speed * time], body: PERSON, rider: None }
     }
 
     /// Lo que pasa desde medio segundo antes de cruzar, a `rate` fotogramas por segundo: en cada uno, la
@@ -376,7 +432,7 @@ mod tests {
             (40.0, [15.0, 3.0], [40.0, 40.0]),
             (40.0, [0.0, 23.0], [40.0, 40.0]),
         ] {
-            let gap = Gap::new(split, shifts, ends);
+            let gap = Gap::new(split, shifts, ends, REACH);
             let (low, high) = (split - ends[0], split + ends[1]);
             let points = |left: bool| {
                 let (from, to) = if left { (split, high) } else { (low, split) };
@@ -399,7 +455,7 @@ mod tests {
             touch.advance(&[walker], 1.0 / 60.0, |_| vec![row(5.0)]);
             let held: Vec<&Contact> = touch.contacts().iter().filter(|contact| contact.held).collect();
             assert_eq!(held.len(), 1);
-            assert!((held[0].split - 16.0 * walker.feet[0]).abs() < STRAY && held[0].split % 2.0 == 0.0);
+            assert!((held[0].split - 16.0 * walker.feet[0]).abs() < 14.0 && held[0].split % 2.0 == 0.0);
             most = most.max(touch.contacts().len());
         }
         assert!((2..=5).contains(&most), "{most}");
@@ -426,5 +482,57 @@ mod tests {
             }
             assert!(touch.contacts().is_empty(), "{feet:?}");
         }
+    }
+
+    /// Lo que se abre a cada altura, en píxeles, para `walker` parado en medio de la tela.
+    fn opened(walker: Walker, heights: impl IntoIterator<Item = f64>) -> Vec<f32> {
+        let mut touch = Touch::default();
+        (0..30).for_each(|_| touch.advance(&[walker], 0.05, |_| vec![row(9.0)]));
+        let [contact] = touch.contacts() else { panic!("{:?}", touch.contacts()) };
+        heights.into_iter().map(|y| contact.shifts(y).iter().sum()).collect()
+    }
+
+    #[test]
+    fn each_body_gets_the_room_it_needs() {
+        let alone = |body| Walker { body, ..walker(4.5, 0.0, 0.0) };
+        // La gallina solo la abre por abajo, y menos que una persona; el caballo, bastante más.
+        let [chicken, person, horse] = [CHICKEN, PERSON, HORSE].map(|body| opened(alone(body), [4.0, 16.0, 34.0]));
+        assert!(chicken[0] > 6.4 && chicken[0] < 12.0 && chicken[2] < 1.5, "{chicken:?}");
+        assert!(person.iter().zip(&chicken).all(|(person, chicken)| person > chicken), "{person:?}");
+        assert!(horse[1] > 22.4 && horse[1] < 30.0 && horse[2] < 0.5 * horse[1], "{horse:?}");
+        // Y con alguien montado, también por arriba.
+        let ridden = opened(Walker { rider: Some((0.9, PERSON)), ..alone(HORSE) }, [4.0, 16.0, 34.0]);
+        assert_eq!(ridden[..2], horse[..2]);
+        assert!(ridden[2] > 16.0, "{ridden:?}");
+    }
+
+    #[test]
+    fn it_opens_before_they_reach_it() {
+        for body in [CHICKEN, PERSON, HORSE] {
+            let touches = |away: f64| {
+                let mut touch = Touch::default();
+                let feet = [2.5, 0.0, 0.5 + f64::from(body.size[0]) / 2.0 + away];
+                touch.advance(&[Walker { feet, body, ..walker(0.0, 0.0, 0.0) }], 0.05, |_| vec![row(5.0)]);
+                touch.contacts().first().map(|contact| contact.open.at)
+            };
+            assert_eq!((touches(0.0), touches(0.45)), (Some(1.0), None), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn it_closes_behind_a_passing_arrow() {
+        let mut touch = Touch::default();
+        let mut open = Vec::new();
+        for n in -30..240 {
+            let feet = [2.5, 1.2, 0.5 + f64::from(n)];
+            let arrow = Body { size: [0.5, 0.5], upright: false };
+            touch.advance(&[Walker { feet, body: arrow, ..walker(0.0, 0.0, 0.0) }], 1.0 / 60.0, |_| vec![row(5.0)]);
+            // Solo se abre a su altura.
+            assert!(touch.contacts().iter().all(|contact| contact.shifts(0.0)[0] < 1.0));
+            open.push(touch.contacts().iter().map(|contact| contact.shifts(23.0).iter().sum()).fold(0.0, f32::max));
+        }
+        let most = open.iter().copied().fold(0.0, f32::max);
+        assert!(open[..30].iter().all(|open| *open == 0.0) && most > 7.0 && most < 14.0, "{:?}", &open[28..40]);
+        assert!(open[70] < 0.2 * most && touch.contacts().is_empty(), "{:?}", &open[30..70]);
     }
 }

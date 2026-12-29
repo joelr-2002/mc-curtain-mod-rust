@@ -2,7 +2,7 @@
 //! cortina, cómo se coloca y qué mueve un clic se decide en `curtain.rs`.
 //!
 //! La tela que se mueve la dibuja `draw.rs`, con la forma que dan `motion.rs` (cómo se corre),
-//! `touch.rs` (cómo se aparta al paso de los jugadores) y `wind.rs` a los trozos de `cloth.rs`. Qué
+//! `touch.rs` (cómo se aparta al paso de quien la cruza) y `wind.rs` a los trozos de `cloth.rs`. Qué
 //! cortinas la tienen suelta lo decide el servidor, en `wake.rs`.
 //!
 //! Los bloques se declaran en `data/cortinas/horizon/block/`, que escribe
@@ -16,11 +16,11 @@ mod wake;
 mod wind;
 
 use curtain::{Curtain, Facing, Placement, Pos, World};
-use draw::{ClothPart, View};
+use draw::{ClothPart, DARTS, GHOSTS, Kinds, View};
 use mod_api::{
     self, BlockClick, BlockFace, BlockKey, BlockMetadata, BlockPart, BlockPos, BlockState, BlockStates,
     BlockUpdateFlags, CanBeConnectedToEvent, ClientBlockChangedEvent, ClientHost, ClientLevelUnloadEvent,
-    ClientTickPostEvent, Direction, FireOddsEvent, Flow, Hooks, Host, HostBlockStates, HostSide, InteractionResult,
+    ClientTickPostEvent, Direction, EntityTypeKey, FireOddsEvent, Flow, Hooks, Host, HostBlockStates, HostSide, InteractionResult,
     IsPathfindableEvent, LevelHost, LevelRef, LevelTicksHost, LevelWriteHost, LightLayer, MirrorEvent,
     NeighborChangedV2Event, OnPlaceEvent, PathComputationType, PlacementSource, Registrar, RegistrationContext,
     RotateEvent, ServerHost, ServerStoppedEvent, ServerTickEvent, ServerTickPhase, SetPlacedByEvent, SoundSource,
@@ -53,14 +53,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hooks for Mod {
     fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
         let air = registrar.block_key("minecraft:air");
-        let player = registrar.entity_type_key("minecraft:player");
+        let mut kinds = |names: &[&str]| -> Vec<EntityTypeKey> {
+            names.iter().map(|name| registrar.entity_type_key(&format!("minecraft:{name}"))).collect()
+        };
+        let (ghosts, darts) = (kinds(&GHOSTS), kinds(&DARTS));
+        let kinds = Kinds { player: registrar.entity_type_key("minecraft:player"), ghosts, darts };
         let names = COLORS.map(|color| format!("{color}_curtain"));
         let blocks = names.each_ref().map(|name| registrar.block_key(&format!("cortinas:{name}")));
         for block in blocks {
             registrar.block_part(block, CurtainPart { air, wake: self.wake.clone() });
         }
         let cloth = registrar.block_entity_type("cloth").blocks(&names.each_ref().map(String::as_str)).build();
-        let part = ClothPart { view: self.view.clone(), player };
+        let part = ClothPart { view: self.view.clone(), kinds };
         registrar.block_entity_part(&cloth, part).expect("el tipo es de este mod");
         let _ = self.blocks.set(blocks);
     }

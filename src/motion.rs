@@ -1,8 +1,8 @@
 //! Cómo se mueve la tela en la pantalla de un jugador, sin el juego detrás.
 //!
 //! El bloque de una pieza en movimiento solo tiene la barra: la tela se dibuja aparte en cada
-//! fotograma, y [`Stage`] dice cómo queda. Se corre al abrir y al cerrar, se aparta al paso de los
-//! jugadores y se balancea con el viento. En reposo coincide con la del bloque.
+//! fotograma, y [`Stage`] dice cómo queda. Se corre al abrir y al cerrar, se aparta al paso de quien la
+//! cruza y se balancea con el viento. En reposo coincide con la del bloque.
 
 use crate::cloth::{self, Drape, EDGES, Fold, Pose, ROD, Sheet};
 use crate::curtain::{self, Curtain, Edge, Hang, Pos, World};
@@ -23,7 +23,8 @@ const EASE: f32 = 20.0;
 /// Las piezas de las que se recuerda el sitio, como mucho.
 const REMEMBERED: usize = 8192;
 
-
+/// El lado de las zonas en las que se apunta dónde hay cortinas, en bloques.
+const ZONE: i32 = 4;
 
 /// Una pieza que se abre o se cierra.
 #[derive(Clone, Copy, Debug)]
@@ -93,6 +94,8 @@ pub struct Stage {
     places: BTreeMap<Pos, Place>,
     wholes: BTreeMap<u32, Whole>,
     next: u32,
+    /// Las zonas en las que hay, o ha habido, alguna.
+    zones: BTreeSet<Pos>,
     touch: Touch,
     /// Si en este fotograma ya se ha mirado el aire que le da a alguna.
     busy: bool,
@@ -147,7 +150,14 @@ impl Stage {
         self.last.is_none_or(|(last, _)| last.time != time)
     }
 
-    /// Empieza un fotograma, con los jugadores donde están.
+    /// Si puede haber alguna cortina a unos pocos bloques de `point`.
+    pub fn is_near(&self, point: [f64; 3]) -> bool {
+        let [x, y, z] = zone(point.map(|n| n.floor() as i32)).map(|n| n - 1..=n + 1);
+        let mut cells = x.flat_map(|x| y.clone().map(move |y| (x, y)));
+        cells.any(|(x, y)| z.clone().any(|z| self.zones.contains(&[x, y, z])))
+    }
+
+    /// Empieza un fotograma, con quienes pueden apartar la tela donde están.
     pub fn advance(&mut self, moment: Moment, walkers: &[Walker]) {
         // Si no se ha visto ninguna cortina en un rato, todo ha seguido su curso.
         let ticks = self.last.map_or(0.0, |(last, _)| moment.time - last.time).clamp(0.0, 200.0) as f32;
@@ -165,6 +175,7 @@ impl Stage {
         if self.places.len() > REMEMBERED {
             self.places.clear();
             self.wholes.clear();
+            self.zones.clear();
         }
     }
 
@@ -252,9 +263,15 @@ impl Stage {
         });
         let pieces: Vec<Pos> = all.into_keys().collect();
         let exposure = Exposure::of(&pieces, piece.facing, piece.hang, room);
+        self.zones.extend(pieces.iter().copied().map(zone));
         self.places.append(&mut places);
         self.wholes.insert(id, Whole { pieces, exposure, wind, looked: time, partial, changed: false });
     }
+}
+
+/// La zona en la que está `pos`.
+fn zone(pos: Pos) -> Pos {
+    pos.map(|n| n.div_euclid(ZONE))
 }
 
 /// Las filas de tela que `walker` tiene al alcance: una por plano.
@@ -262,10 +279,11 @@ fn rows(places: &BTreeMap<Pos, Place>, walker: &Walker) -> Vec<Row> {
     let cells = |n: usize, low: f64, high: f64| {
         (walker.feet[n] + low).floor() as i32..=(walker.feet[n] + high).floor() as i32
     };
-    let height = f64::from(walker.size[1]);
+    let (beside, height) = (walker.body.reach(), f64::from(walker.body.size[1]));
+    let edge = (height / 3.0).min(0.1);
     let mut rows: Vec<Row> = Vec::new();
-    for y in cells(1, 0.1, height - 0.1) {
-        for (x, z) in cells(0, -0.8, 0.8).flat_map(|x| cells(2, -0.8, 0.8).map(move |z| (x, z))) {
+    for y in cells(1, edge, height - edge) {
+        for (x, z) in cells(0, -beside, beside).flat_map(|x| cells(2, -beside, beside).map(move |z| (x, z))) {
             let pos = [x, y, z];
             let Some(place) = places.get(&pos).filter(|place| place.piece.moving) else {
                 continue;
@@ -298,7 +316,7 @@ pub struct Shape {
     piece: Curtain,
     /// Lo abierta que está, de 0 a 1.
     open: f32,
-    /// Si la aparta un jugador.
+    /// Si la aparta alguien.
     fine: bool,
     /// Las piezas que tiene en su fila a la izquierda y a la derecha.
     left: i32,
@@ -339,7 +357,7 @@ impl Shape {
         let near: Vec<&touch::Contact> = contacts
             .iter()
             .filter(|contact| contact.plane() == plane)
-            .filter(|contact| (contact.split() - corner[0] - 8.0).abs() < 8.0 + f64::from(touch::REACH))
+            .filter(|contact| (contact.split() - corner[0] - 8.0).abs() < 8.0 + f64::from(contact.reach()))
             .collect();
         let shifts = |contact: &touch::Contact, y: f32| contact.shifts(corner[2] + f64::from(y)).map(|n| n * shut);
         shape.fine = near.iter().any(|contact| {
@@ -353,7 +371,7 @@ impl Shape {
                 for contact in &near {
                     let split = (contact.split() - corner[0]) as f32;
                     let at = shape.across(split, level, split);
-                    let gap = Gap::new(at, shifts(contact, *y), [at - low, high - at]);
+                    let gap = Gap::new(at, shifts(contact, *y), [at - low, high - at], contact.reach());
                     shape.parts[level].push((split, gap));
                 }
             }
@@ -461,6 +479,7 @@ mod tests {
     use crate::cloth::tests::placed;
     use crate::cloth::{NARROW, STRIPS, WIDE};
     use crate::curtain::Facing;
+    use crate::touch::Body;
 
     /// Una cortina de `size` piezas de ancho y de alto, y lo que se ve de ella. Está al aire libre o
     /// dentro de una casa.
@@ -659,7 +678,7 @@ mod tests {
 
     /// Alguien que cruza por x = `at` y está en z = `z`.
     fn walker(at: f64, z: f64) -> Walker {
-        Walker { id: 1, feet: [at, 0.0, z], size: [0.6, 1.8] }
+        Walker { id: 1, feet: [at, 0.0, z], body: Body { size: [0.6, 1.8], upright: true }, rider: None }
     }
 
     #[test]
@@ -783,6 +802,47 @@ mod tests {
                 let still = scene.frame(400.0, &[]);
                 assert!(still.values().all(|shape| !shape.fine && shape.depths == [[0.0; EDGES]; 3]));
             }
+        }
+    }
+
+    #[test]
+    fn animals_part_it_without_tearing_it() {
+        // Una gallina, un caballo con su jinete y un devastador.
+        let person = Body { size: [0.6, 1.8], upright: true };
+        for (size, rider) in [([0.4, 0.7], None), ([1.4, 1.6], Some((0.9, person))), ([1.95, 2.2], None)] {
+            let mut scene = Scene::new([5, 3], Facing::North, Hang::Center);
+            let rest = scene.frame(0.0, &[]);
+            let whole = scene.strips(&rest, 0, 0.0);
+            let ends = (whole[0].0, whole[whole.len() - 1].1);
+            let mut most: f64 = 0.0;
+            for n in 0..=120 {
+                let body = Body { size, upright: false };
+                let walker = Walker { body, rider, ..walker(2.3, -2.0 + 5.0 * f64::from(n) / 120.0) };
+                let shapes = scene.frame(1.0 + f64::from(n) / 3.0, &[walker]);
+                for (row, y) in (0..3).flat_map(|row| [0.0, 8.0, 13.0].map(|y| (row, y))) {
+                    let strips = scene.strips(&shapes, row, y);
+                    assert!(strips.windows(2).all(|pair| pair[0].1 <= pair[1].0 + 0.01), "{size:?} {strips:?}");
+                    assert!(strips.iter().all(|strip| strip.1 >= strip.0 - 0.001), "{size:?} {strips:?}");
+                    assert!(near(strips[0].0, ends.0) && near(strips[strips.len() - 1].1, ends.1), "{strips:?}");
+                    let gap = strips.windows(2).map(|pair| pair[1].0 - pair[0].1).fold(0.0, f64::max);
+                    // Nunca es mucho más ancho que quien pasa.
+                    assert!(gap < 16.0 * f64::from(size[0]) + 14.0, "{size:?}: {gap}");
+                    most = if row == 0 { most.max(gap) } else { most };
+                }
+            }
+            assert!(most > 16.0 * f64::from(size[0]) * 0.9, "{size:?}: {most}");
+            (0..400).for_each(|time| drop(scene.frame(50.0 + f64::from(time), &[])));
+            assert!(scene.frame(451.0, &[]).values().all(Shape::is_still), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn it_knows_who_is_near_a_curtain() {
+        let mut scene = Scene::new([2, 2], Facing::North, Hang::Center);
+        assert!(!scene.stage.is_near([0.5, 0.5, 0.5]));
+        scene.frame(0.0, &[]);
+        for (point, near) in [([0.5, 0.0, 3.0], true), ([-3.5, 1.0, -3.0], true), ([12.5, 0.0, 0.0], false), ([0.5, 9.0, 0.5], false)] {
+            assert_eq!(scene.stage.is_near(point), near, "{point:?}");
         }
     }
 
