@@ -2,7 +2,7 @@
 
 [English](README.md) · **Español**
 
-Cortinas para ventanas y puertas en los 16 colores, para [Horizon](https://github.com/horizon-rust/horizon) (Minecraft 26.4 reescrito en Rust).
+Cortinas para ventanas y puertas en los 16 colores, decoradas con tus propios estandartes, para [Horizon](https://github.com/horizon-rust/horizon) (Minecraft 26.4 reescrito en Rust).
 
 ![Una cortina roja se abre, el sol llena la sala y la cortina se vuelve a cerrar](docs/abrir.gif)
 
@@ -14,11 +14,21 @@ Haz clic derecho en cualquier pieza y la cortina entera se desliza, con su sonid
 
 Una cortina cerrada no deja pasar nada de luz, con shaders o sin ellos.
 
-## Te dejan pasar
+## Llevan el diseño de tus estandartes
 
-Puedes atravesar una cortina cerrada. La tela se aparta a tu alrededor y vuelve a caer en su sitio.
+Haz clic derecho en una cortina con un estandarte y se queda con su diseño, con todos sus patrones y colores. El estandarte no se gasta. El diseño se reparte por toda la cortina, y se repite en las muy anchas.
+
+![Cortinas decoradas con diseños de estandartes: un creeper, una flor, un globo terráqueo, un rombo y una calavera](docs/disenos.jpg)
+
+Para quitar un diseño, haz clic derecho con un estandarte liso.
+
+## Dejan pasar a todos
+
+Puedes atravesar una cortina cerrada, y también los animales, los monstruos y todo lo que se mueva, hasta una flecha. La tela se aparta a su alrededor y vuelve a caer en su sitio.
 
 ![Alguien sale por una cortina azul cerrada y vuelve a entrar](docs/paso.gif)
+
+![Una vaca aparta una cortina roja cerrada al cruzarla](docs/vaca.jpg)
 
 ## Se mueven con el viento
 
@@ -27,6 +37,8 @@ Las cortinas se mecen en el exterior y cerca de las aberturas que dan a él. La 
 | Cielo despejado | Tormenta |
 | :---: | :---: |
 | ![Cortinas blancas que se mecen un poco en un día claro](docs/viento-calma.gif) | ![Las mismas cortinas agitadas por una tormenta](docs/viento-tormenta.gif) |
+
+Cuánto se mueven depende de tus ajustes de vídeo, y se calman si las cortinas ralentizan el juego. Para elegirlo tú, entra en **Mods** → **Cortinas** → **Configuración** y pon **Movimiento de las cortinas** en Completo, Reducido o Mínimo. En Mínimo, solo se mueven al abrirse o cerrarse.
 
 ## 16 colores, del tamaño que quieras
 
@@ -45,6 +57,8 @@ Las cortinas se mecen en el exterior y cerca de las aberturas que dan a él. La 
 | Hacerla más larga | Haz clic en su frente con otra del mismo color, hasta 32 bloques hacia abajo |
 | Hacerla más ancha | Coloca otra del mismo color al lado |
 | Abrirla o cerrarla | Haz clic derecho en ella o usa redstone |
+| Decorarla | Haz clic derecho en ella con un estandarte que tenga diseño |
+| Quitarle el diseño | Haz clic derecho en ella con un estandarte liso |
 | Quitarla | Rompe la pieza de arriba: cae todo lo que cuelga de ella y recuperas todas las piezas |
 
 Las piezas del mismo color que se tocan forman una sola cortina, de hasta 512 piezas.
@@ -55,6 +69,7 @@ Las piezas del mismo color que se tocan forman una sola cortina, de hasta 512 pi
 | --- | --- |
 | 3 palos en una fila y 3 lanas de un color en la fila de abajo | 6 cortinas de ese color |
 | 8 cortinas de cualquier color alrededor de 1 tinte | 8 cortinas del color del tinte |
+| 1 cortina y 1 estandarte | La cortina con el diseño del estandarte (este se gasta) |
 
 También tienen su propia pestaña en el inventario del modo creativo. Los nombres y los subtítulos están en español y en inglés de Estados Unidos.
 
@@ -98,4 +113,4 @@ El mod queda en `target/horizon-mod/cortinas.hmod`.
 
 ## Créditos
 
-Las imágenes animadas usan Fluxxy Shader (Chocapic13' Shaders edit), basado en [Bliss](https://github.com/X0nk/Bliss-Shader), de X0nk. Las imágenes fijas no llevan shaders.
+Las imágenes animadas, la de los diseños y la de la vaca usan Fluxxy Shader (Chocapic13' Shaders edit), basado en [Bliss](https://github.com/X0nk/Bliss-Shader), de X0nk. Las demás no llevan shaders.

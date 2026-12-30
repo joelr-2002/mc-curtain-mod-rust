@@ -2,7 +2,7 @@
 
 **English** · [Español](README.es.md)
 
-Curtains for windows and doors in all 16 colors, for [Horizon](https://github.com/horizon-rust/horizon) (Minecraft 26.4 rewritten in Rust).
+Curtains for windows and doors in all 16 colors, decorated with your own banners, for [Horizon](https://github.com/horizon-rust/horizon) (Minecraft 26.4 rewritten in Rust).
 
 ![A red curtain opens, sunlight fills the room, and the curtain closes again](docs/abrir.gif)
 
@@ -14,11 +14,21 @@ Right-click any piece and the whole curtain slides open or closed, with sound. C
 
 A closed curtain lets no light through, with or without shaders.
 
-## They make way for you
+## They take your banners' designs
 
-You can walk through a closed curtain. The cloth parts around you and falls back into place.
+Right-click a curtain with a banner and it takes the banner's design, with all its patterns and colors. You keep the banner. The design spreads over the whole curtain, and repeats across very wide ones.
+
+![Curtains decorated with banner designs: a creeper, a flower, a globe, a rhombus, and a skull](docs/disenos.jpg)
+
+To remove a design, right-click the curtain with a plain banner.
+
+## They make way for whatever passes
+
+You can walk through a closed curtain, and so can animals, monsters, and anything else that moves, even an arrow. The cloth parts around them and falls back into place.
 
 ![A player walks out through a closed blue curtain and back in](docs/paso.gif)
+
+![A cow parts a closed red curtain as it walks through](docs/vaca.jpg)
 
 ## They move with the wind
 
@@ -27,6 +37,8 @@ Curtains sway outdoors and near openings to the outside. Rain and thunder make t
 | Clear sky | Thunderstorm |
 | :---: | :---: |
 | ![White curtains swaying gently on a clear day](docs/viento-calma.gif) | ![The same curtains billowing in a thunderstorm](docs/viento-tormenta.gif) |
+
+How much they move follows your video settings, and eases off if curtains slow the game down. To choose it yourself, go to **Mods** → **Cortinas** → **Config** and set **Curtain movement** to Full, Reduced, or Minimal. With Minimal, curtains move only when they open or close.
 
 ## 16 colors, any size
 
@@ -45,6 +57,8 @@ Curtains sway outdoors and near openings to the outside. Rain and thunder make t
 | Make a curtain longer | Click its front with another one of the same color, up to 32 blocks down |
 | Make a curtain wider | Place another one of the same color beside it |
 | Open or close a curtain | Right-click it, or use redstone |
+| Decorate a curtain | Right-click it with a banner that has a design |
+| Remove the design | Right-click it with a plain banner |
 | Take a curtain down | Break the top piece: everything hanging from it drops, and you get every piece back |
 
 Pieces of the same color that touch become a single curtain, up to 512 pieces.
@@ -55,6 +69,7 @@ Pieces of the same color that touch become a single curtain, up to 512 pieces.
 | --- | --- |
 | 3 sticks in a row, with 3 wool of one color in the row below | 6 curtains of that color |
 | 8 curtains of any color around 1 dye | 8 curtains of the dye's color |
+| 1 curtain and 1 banner | The curtain with the banner's design (uses up the banner) |
 
 They also have their own tab in the creative inventory. Names and subtitles are in US English and Spanish.
 
@@ -98,4 +113,4 @@ The mod ends up in `target/horizon-mod/cortinas.hmod`.
 
 ## Credits
 
-The animated images use Fluxxy Shader (Chocapic13' Shaders edit), based on [Bliss](https://github.com/X0nk/Bliss-Shader) by X0nk. The still images have no shaders.
+The animated images and the ones of the designs and the cow use Fluxxy Shader (Chocapic13' Shaders edit), based on [Bliss](https://github.com/X0nk/Bliss-Shader) by X0nk. The others have no shaders.
