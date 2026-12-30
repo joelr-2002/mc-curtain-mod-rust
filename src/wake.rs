@@ -27,6 +27,9 @@ pub struct Wake {
     tick: u32,
     cloth: Level,
     levels: BTreeMap<String, Around>,
+    /// Las piezas quietas a las que se les acaba de cambiar el dibujo. Se sueltan un momento, porque el juego
+    /// solo rehace la malla del terreno, que es donde lo llevan, cuando cambia el bloque.
+    pub fresh: BTreeSet<Pos>,
 }
 
 /// Lo que se sabe de un nivel.

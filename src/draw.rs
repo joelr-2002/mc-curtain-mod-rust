@@ -2,6 +2,10 @@
 //! fotograma, y no el mod por su cuenta, porque así también da sombra con los shaders. Cómo queda lo
 //! decide `motion.rs`.
 
+mod mesh;
+
+pub use mesh::Still;
+
 use crate::cloth::{self, Face, Fold, Matrix, Patch, Pose, Sheet};
 use crate::curtain::{Curtain, Facing, Hang, Pos, World};
 use crate::design::{self, Decal, Design, Mask, Print, Spread, Toward, Window};
@@ -11,13 +15,15 @@ use crate::touch::{Body, Walker};
 use crate::wind::Around;
 use crate::{COLORS, Look, Room, Shown, lock, read};
 use mod_api::{
-    self, BlockEntityCollectComponentsEvent, BlockEntityEvent, BlockEntityOnLoadEvent, BlockEntityPart,
+    self, BlockEntityCollectComponentsEvent, BlockEntityDataReceivedEvent, BlockEntityEvent, BlockEntityOnLoadEvent,
+    BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntitySubmitEvent, BlockEntityUpdateTagEvent,
     BlockEntityViewDistanceEvent, BlockMetadata, BlockPart, BlockSprites, BlockState, ClientHost, Compound,
     Direction, EntityRef, EntityTypeKey, GameMode, Heightmap, Host, HostBlockStates, HostSide, Identifier, KeptModel,
     KeptModelError, LevelRef, LevelSide, LightLayer, ModelPart, ModelPolygon, ModelVertex, PackType, PartOverride,
     PartPose, StateCollision, StatefulBlockEntityEvent,
 };
+use mesh::{Meshes, Style};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -62,8 +68,9 @@ struct Passer {
 
 /// Las piezas de las que se recuerda la luz, como mucho.
 const REMEMBERED: usize = 16384;
-/// Cuántos dibujos de piezas se guardan preparados.
-const PAINTINGS: usize = 4096;
+/// Cuántos dibujos de piezas se guardan preparados, y cuántos dibujos distintos.
+const PAINTINGS: usize = 1024;
+const PRINTS: usize = 256;
 
 /// Lo que la luz de una pieza puede apartarse de la que le toca, en dieciseisavos de nivel.
 const BLEND: u32 = 32;
@@ -108,85 +115,47 @@ pub struct View {
     known: HashMap<BlockState, Option<(Curtain, usize)>>,
     /// Lo que enseña cada estado por cada lado, y con qué recursos del juego se preguntó.
     painted: HashMap<BlockState, Option<BlockSprites>>,
-    resources: u64,
-    /// Los dibujos de las piezas, y dónde pinta cada patrón.
+    style: Style,
+    /// Los dibujos de las piezas, los que hay ya pintados y dónde pinta cada patrón.
     paintings: HashMap<Pos, Painting>,
+    prints: HashMap<Recipe, Arc<Print>>,
     masks: HashMap<String, Option<Mask>>,
+    /// Los que están en la malla del terreno.
+    meshes: Meshes,
 }
+
+/// De qué sale un dibujo pintado: el color de la cortina, el de la base y las capas.
+type Recipe = (usize, usize, Vec<(String, usize)>);
 
 /// El dibujo de una pieza, ya preparado.
 struct Painting {
     /// De dónde sale: los datos de su entidad de bloque y el color de la cortina.
     data: Compound,
     color: usize,
-    print: Option<(Window, Print)>,
+    window: Window,
+    print: Arc<Print>,
     /// Lo que se ve de él en la tela extendida y en la recogida, en el extremo izquierdo o en el derecho.
     decals: HashMap<(Option<bool>, usize), Vec<Decal>>,
 }
 
-impl View {
-    /// Prepara el dibujo de una pieza de color `color` con esos datos. Devuelve si tiene alguno.
-    fn prepare(&mut self, host: &dyn ClientHost, pos: Pos, data: &Compound, color: usize) -> bool {
-        if design::is_plain(data) {
-            return false;
-        }
-        if let Some(known) = self.paintings.get(&pos)
-            && known.color == color
-            && known.data == *data
-        {
-            return known.print.is_some();
-        }
-        let print = Design::read(data).map(|(design, cell)| (Window::new(cell), self.print(host, &design, color)));
-        let is_painted = print.is_some();
-        if self.paintings.len() >= PAINTINGS {
-            self.paintings.clear();
-        }
-        self.paintings.insert(pos, Painting { data: data.clone(), color, print, decals: HashMap::new() });
-        is_painted
-    }
-
-    /// Pinta un dibujo con los patrones que tenga ahora el juego.
-    fn print(&mut self, host: &dyn ClientHost, design: &Design, color: usize) -> Print {
-        let layers: Vec<(String, usize)> = design.layers().collect();
-        if self.masks.len() >= PAINTINGS {
-            self.masks.clear();
-        }
-        for (file, _) in &layers {
-            if !self.masks.contains_key(file) {
-                let id = Identifier::parse(file).ok();
-                let found = id.and_then(|id| host.resource(PackType::ClientResources, &id));
-                self.masks.insert(file.clone(), found.and_then(|found| Mask::read(&found)));
-            }
-        }
-        let layers: Vec<(&Mask, usize)> =
-            layers.iter().filter_map(|(file, color)| Some((self.masks.get(file)?.as_ref()?, *color))).collect();
-        Print::new(color, design.base, &layers)
-    }
-
-    /// Pone el dibujo sobre una cara de la pieza. `tints` es lo oscuros que van las caras y los cantos, y
-    /// `eye`, desde dónde se mira, para no poner lo que no se ve.
-    fn paint(
+impl Painting {
+    /// Recorre lo que se ve en una cara de la pieza: la textura, las esquinas, en bloques desde la de su bloque,
+    /// y lo demás.
+    fn each(
         &mut self,
-        event: &mut BlockEntitySubmitEvent<'_>,
         shape: &Shape,
         (facing, front): (Facing, bool),
-        tints: [u32; 2],
-        eye: Option<[f32; 3]>,
+        put: &mut dyn FnMut(&str, [[f32; 3]; 4], &Decal),
     ) {
-        let Some(Painting { print: Some((window, print)), decals, .. }) = self.paintings.get_mut(&event.pos) else {
-            return;
-        };
+        let Self { window, print, decals, .. } = self;
         let (angle, at) = cloth::turn(facing);
         let whole = Pose { part: 0, at, turn: [0.0, angle, 0.0], scale: [1.0; 3] }.matrix();
         let sheet = shape.sheet(front);
         let hem = if sheet.hem { "_hem" } else { "" };
         let mut stick = |sprite: &str, decals: &[Decal], places: &[Matrix]| {
             for decal in decals {
-                let corners = decal.corners.map(|corner| cloth::apply(&places[decal.patch], corner).map(|n| n / 16.0));
-                if eye.is_none_or(|eye| faces(corners, eye)) {
-                    let tint = tints[usize::from(decal.toward != Toward::Viewer)];
-                    event.draw.quad(sprite, corners, decal.uv, multiply(decal.color, tint));
-                }
+                let place = |corner| cloth::apply(&places[decal.patch], corner).map(|n| n / 16.0);
+                put(sprite, decal.corners.map(place), decal);
             }
         };
         if shape.open() < 1.0 {
@@ -205,6 +174,98 @@ impl View {
             });
             let place = cloth::join(whole, pose.matrix());
             stick(&format!("cortinas:block/white_curtain_gathered{hem}"), seen, &[place]);
+        }
+    }
+}
+
+impl View {
+    /// Prepara el dibujo de una pieza de color `color` con esos datos. Devuelve si tiene alguno.
+    fn prepare(&mut self, host: &dyn ClientHost, pos: Pos, data: &Compound, color: usize) -> bool {
+        if design::is_plain(data) {
+            return false;
+        }
+        if self.paintings.get(&pos).is_some_and(|known| known.color == color && known.data == *data) {
+            return true;
+        }
+        self.learn(host, data);
+        let Some(painting) = self.painting(data, color) else {
+            return false;
+        };
+        if self.paintings.len() >= PAINTINGS {
+            self.paintings.clear();
+        }
+        self.paintings.insert(pos, painting);
+        true
+    }
+
+    /// Le pide al juego los patrones de un dibujo que no se hayan usado todavía. Devuelve si lo hay.
+    fn learn(&mut self, host: &dyn ClientHost, data: &Compound) -> bool {
+        let Some((design, _)) = Design::read(data) else {
+            return false;
+        };
+        for (file, _) in design.layers() {
+            self.masks.entry(file).or_insert_with_key(|file| mask(host, file));
+        }
+        true
+    }
+
+    /// El dibujo que llevan esos datos en una pieza de color `color`, si están todos sus patrones.
+    fn painting(&mut self, data: &Compound, color: usize) -> Option<Painting> {
+        let (design, cell) = Design::read(data)?;
+        let recipe: Recipe = (color, design.base, design.layers().collect());
+        let print = match self.prints.get(&recipe) {
+            Some(print) => print.clone(),
+            None => {
+                let masks: Option<Vec<_>> =
+                    recipe.2.iter().map(|(file, color)| Some((self.masks.get(file)?.as_ref(), *color))).collect();
+                // Un patrón que el juego no tiene no pinta nada.
+                let layers: Vec<_> = masks?.into_iter().filter_map(|(mask, color)| Some((mask?, color))).collect();
+                let print = Arc::new(Print::new(color, design.base, &layers));
+                if self.prints.len() >= PRINTS {
+                    self.prints.clear();
+                }
+                self.prints.insert(recipe, print.clone());
+                print
+            }
+        };
+        Some(Painting { data: data.clone(), color, window: Window::new(cell), print, decals: HashMap::new() })
+    }
+
+    /// Han llegado los datos de la pieza de `pos`: si lleva un dibujo, deja a mano lo que hace falta para
+    /// ponerlo en la malla del terreno.
+    fn note(&mut self, host: &dyn ClientHost, level: LevelRef, pos: Pos, data: &Compound) {
+        let is_painted = self.learn(host, data);
+        self.meshes.note(pos, is_painted);
+        if let Some(state) = level.block_state(host, pos).filter(|_| is_painted) {
+            self.piece(host, state);
+        }
+    }
+
+    /// El bloque de `pos` era `old` y ahora es `new`.
+    pub fn change(&mut self, host: &dyn ClientHost, pos: Pos, old: BlockState, new: BlockState) {
+        let [old, new] = [old, new].map(|state| self.piece(host, state).map(|(piece, _)| piece));
+        if (old, new) == (None, None) {
+            return;
+        }
+        let clock = host.clock().map_or(0.0, |clock| clock.game_time as f64);
+        self.stage.change(pos, clock, old, new);
+        if new.is_none() {
+            self.meshes.note(pos, false);
+        }
+    }
+
+    /// Mira si se han cambiado los recursos del juego o los shaders.
+    pub fn restyle(&mut self, host: &dyn ClientHost) {
+        let style = Style { resources: host.block_sprites_version(), shaders: host.shader_pack_active() };
+        let old = std::mem::replace(&mut self.style, style);
+        if old.resources != style.resources {
+            self.painted.clear();
+            self.paintings.clear();
+            self.prints.clear();
+            // Todas a la vez, que la malla del terreno se está haciendo de nuevo y también las usa.
+            for (file, found) in &mut self.masks {
+                *found = mask(host, file);
+            }
         }
     }
 
@@ -458,6 +519,12 @@ struct Wall {
     shaders: bool,
 }
 
+/// Dónde pinta el patrón que hay en `file`, si el juego lo tiene.
+fn mask(host: &dyn ClientHost, file: &str) -> Option<Mask> {
+    let id = Identifier::parse(file).ok()?;
+    Mask::read(&host.resource(PackType::ClientResources, &id)?)
+}
+
 /// Si una cara se ve desde `eye`.
 fn faces(corners: [[f32; 3]; 4], eye: [f32; 3]) -> bool {
     let to = |n: usize| [0, 1, 2].map(|k| corners[n][k] - corners[0][k]);
@@ -578,8 +645,17 @@ impl BlockEntityPart for ClothPart {
 
     /// Una pieza que aparece, sola o con todo su terreno: la cortina puede haber crecido.
     fn block_entity_on_load(&self, host: HostSide<'_>, event: &mut BlockEntityOnLoadEvent) {
-        if let HostSide::Client(_) = host {
-            lock(&self.view).stage.disturb(event.pos);
+        if let HostSide::Client(host) = host {
+            let mut view = lock(&self.view);
+            view.stage.disturb(event.pos);
+            view.note(host, event.level, event.pos, &event.entity.data(host).unwrap_or_default());
+        }
+    }
+
+    fn block_entity_data_received(&self, host: &dyn ClientHost, event: &mut BlockEntityDataReceivedEvent<'_>) {
+        let entity = event.entity;
+        if let (Some(level), Some(pos), Some(data)) = (entity.level(host), entity.position(host), entity.data(host)) {
+            lock(&self.view).note(host, level, pos, &data);
         }
     }
 
@@ -617,19 +693,14 @@ impl BlockEntityPart for ClothPart {
             let (Glance { time, camera, .. }, sight) = (glance, view.level.sight());
             view.stage.advance(Moment { time, now, camera, sight, rain, thunder }, &walkers);
             view.most = view.most.max(std::mem::take(&mut view.loose));
-            let resources = host.block_sprites_version();
-            if view.resources != resources {
-                view.resources = resources;
-                view.painted.clear();
-                view.paintings.clear();
-                view.masks.clear();
-            }
+            view.restyle(host);
         }
         let pos = event.pos;
         let is_painted = view.prepare(host, pos, &event.entity.nbt, color);
-        // Si no se mueve, la tela está en la malla del bloque: aquí solo va el dibujo.
+        // Si no se mueve, la tela y el dibujo están en la malla del terreno. El dibujo se pone aquí mientras no
+        // haya llegado a ella.
         let loose = view.stage.draws(pos, piece);
-        if !loose && !is_painted {
+        if !loose && (!is_painted || view.meshes.has(pos, &event.entity.nbt, view.style, glance.time)) {
             // No hay que volver a preguntar hasta que cambie.
             event.draw.keep();
             return;
@@ -637,15 +708,14 @@ impl BlockEntityPart for ClothPart {
 
         let level = Shown { host, level };
         let around = Outlook { host, room: Room { level: &level, block: event.state.block() } };
-        let shape =
-            if loose { view.stage.shape(pos, piece, &around) } else { view.stage.still(pos, piece, &around) };
+        let shape = if loose { view.stage.shape(pos, piece, &around) } else { Some(Shape::resting(piece)) };
         let Some(shape) = shape else {
             return;
         };
         // Si la tela no se mueve más que al abrirse, vale lo mismo hasta que cambie el bloque o su luz. La
         // de una que cuelga en medio no se la da su bloque, que está a oscuras.
         let is_calm = view.level == Level::Minimal && !piece.open && shape.open() <= 0.0 && shape.is_still();
-        let kept = piece.hang == Hang::Wall && (!loose || is_calm);
+        let kept = piece.hang == Hang::Wall && if loose { is_calm } else { view.meshes.refuses(pos) };
         view.loose += usize::from(loose && !kept);
         // Se dibujan solo las caras que dan a la cámara.
         let depth = cloth::along(piece.facing, glance.camera)[1] - cloth::corner(piece.facing, pos)[1];
@@ -653,12 +723,9 @@ impl BlockEntityPart for ClothPart {
         let sides = if kept { vec![true, false] } else { vec![front] };
         // Los shaders oscurecen cada cara a su manera; sin ellos, como las del bloque.
         event.draw.set_shade(false);
-        let shaders = host.shader_pack_active();
-        let tints: &[(usize, u32)] = match piece.facing {
-            _ if shaders => &[(0, 0xFF_FFFF)],
-            Facing::North | Facing::South => &[(1, 0xCC_CCCC), (2, 0x66_6666)],
-            Facing::East | Facing::West => &[(1, 0x99_9999), (2, 0x88_8888)],
-        };
+        let shaders = view.style.shaders;
+        let shades = mesh::shades(piece.facing, shaders);
+        let tints: &[(usize, u32)] = if shaders { &[(0, shades[0])] } else { &[(1, shades[0]), (2, shades[1])] };
 
         // Tapa siempre el bloque de detrás y, si cuelga en medio del suyo, también el de delante. Cada cara
         // se ve solo desde el lado de la cortina, y lleva la luz de ese lado.
@@ -682,9 +749,14 @@ impl BlockEntityPart for ClothPart {
         for front in sides {
             let light = view.light(&level, pos, piece, front, shape.open() > 0.0, glance.time);
             event.draw.set_light(light);
-            if is_painted {
-                let tints = [tints[0].1, tints[tints.len() - 1].1];
-                view.paint(event, &shape, (piece.facing, front), tints, eye);
+            if let Some(painting) = view.paintings.get_mut(&pos).filter(|_| is_painted) {
+                painting.each(&shape, (piece.facing, front), &mut |sprite, corners, decal| {
+                    // Lo que no se ve no se pone.
+                    if eye.is_none_or(|eye| faces(corners, eye)) {
+                        let shade = shades[usize::from(decal.toward != Toward::Viewer)];
+                        event.draw.quad(sprite, corners, decal.uv, multiply(decal.color, shade));
+                    }
+                });
             }
             if !loose {
                 continue;

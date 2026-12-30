@@ -21,9 +21,9 @@ mod wind;
 
 use curtain::{Curtain, Facing, Placement, Pos, World};
 use design::Design;
-use draw::{ClothPart, DARTS, GHOSTS, Kinds, View};
+use draw::{ClothPart, DARTS, GHOSTS, Kinds, Still, View};
 use mod_api::{
-    self, BlockClick, BlockDropsEvent, BlockFace, BlockKey, BlockMetadata, BlockPart, BlockPos, BlockState,
+    self, AddSectionGeometryEvent, BlockClick, BlockDropsEvent, BlockFace, BlockKey, BlockMetadata, BlockPart, BlockPos, BlockState,
     BlockStates, BlockUpdateFlags, CanBeConnectedToEvent, ClientBlockChangedEvent, ClientHost, ClientLevelUnloadEvent,
     ClientTickPostEvent, Components, Direction, EntityTypeKey, FireOddsEvent, Flow, Hooks, Host, HostBlockStates,
     HostSide, InteractionResult, IsPathfindableEvent, ItemKey, ItemStack, LevelHost, LevelRef, LevelTicksHost,
@@ -88,6 +88,7 @@ impl Hooks for Mod {
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
         let mut view = lock(&self.view);
+        view.restyle(host);
         view.keep_models(host);
         if let Some(level) = view.tune(host) {
             *lock(&self.own) = level;
@@ -95,12 +96,11 @@ impl Hooks for Mod {
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {
-        let facts = host.block_states();
-        let (old, new) = (read(&facts, event.old), read(&facts, event.new));
-        if (old, new) != (None, None) {
-            let clock = host.clock().map_or(0.0, |clock| clock.game_time as f64);
-            lock(&self.view).stage.change(cell(event.pos), clock, old, new);
-        }
+        lock(&self.view).change(host, cell(event.pos), event.old, event.new);
+    }
+
+    fn add_section_geometry(&self, _: &RegistrationContext, event: &mut AddSectionGeometryEvent<'_>) {
+        event.renderers.register(Arc::new(Still(self.view.clone())));
     }
 
     fn client_level_unload(&self, _: &mut dyn ClientHost, _: &mut ClientLevelUnloadEvent<'_>) {
@@ -147,7 +147,7 @@ impl Hooks for Mod {
             return Flow::Continue;
         }
         let taken = match host {
-            HostSide::Server(host) => server_click(host, event.click),
+            HostSide::Server(host) => server_click(host, &self.wake, event.click),
             HostSide::Client(host) => clicked(host, event.click).is_some(),
         };
         if !taken {
@@ -193,7 +193,7 @@ impl BlockPart for CurtainPart {
         let signal = event.level.has_neighbor_signal(host, event.pos);
         power(&mut Served { host, level: event.level }, event.pos, signal);
         let design = event.stack.and_then(|stack| design_of(host, stack, "cortinas:", "_curtain"));
-        hang(host, event.level, event.pos, design.flatten());
+        hang(host, &self.wake, event.level, event.pos, design.flatten());
     }
 
     fn update_shape(&self, level: &mut dyn LevelTicksHost, event: &mut UpdateShapeEvent) -> Option<BlockState> {
@@ -209,24 +209,27 @@ impl BlockPart for CurtainPart {
         }
     }
 
-    /// Una pieza que empieza a abrirse o a cerrarse, por un clic, por la redstone o por un comando. Si
-    /// solo se le suelta la tela a una cerrada, no hay nada que acabar.
+    /// Una pieza que empieza a abrirse o a cerrarse, por un clic, por la redstone o por un comando, o a la que
+    /// se le ha cambiado el dibujo. Si solo se le suelta la tela a una cerrada, no hay nada que acabar.
     fn on_place(&self, level: &mut dyn LevelWriteHost, event: &mut OnPlaceEvent) -> Flow {
         let starts = {
             let facts = level.block_states();
             let old = read(&facts, event.old);
             read(&facts, event.state).is_some_and(|new| new.moving && old.is_none_or(|old| old.open != new.open))
         };
-        if starts {
-            level.schedule_block_tick(cell(event.pos), event.state.block(), motion::TICKS);
+        let pos = cell(event.pos);
+        if starts || lock(&self.wake).fresh.contains(&pos) {
+            level.schedule_block_tick(pos, event.state.block(), motion::TICKS);
         }
         Flow::Continue
     }
 
     /// La tela ya ha llegado. Aquí sí se avisa a los bloques de alrededor: los observadores la oyen
-    /// y los paneles que se pegaron a ella con una versión anterior del mod se sueltan.
+    /// y los paneles que se pegaron a ella con una versión anterior del mod se sueltan. Si solo ha cambiado
+    /// el dibujo, no hay nada que oír.
     fn tick_block(&self, level: &mut dyn LevelWriteHost, event: &mut TickBlockEvent) -> Flow {
         let pos = cell(event.pos);
+        let is_fresh = lock(&self.wake).fresh.remove(&pos);
         let still = {
             let facts = level.block_states();
             let piece = read(&facts, event.state).filter(|piece| piece.moving);
@@ -235,7 +238,7 @@ impl BlockPart for CurtainPart {
         let Some(state) = still else {
             return Flow::Cancel;
         };
-        level.set_block(pos, state, BlockUpdateFlags::CLIENTS);
+        level.set_block(pos, state, if is_fresh { quiet() } else { BlockUpdateFlags::CLIENTS });
         // Si se ha cerrado cerca de alguien, la tela se queda suelta: los jugadores no notan nada.
         if lock(&self.wake).is_near(event.dimension.key().id(), pos) {
             let mut level = Written(level);
@@ -505,16 +508,16 @@ fn clicked(host: &dyn Host, click: &BlockClick<'_>) -> Option<Clicked> {
     Some(Clicked { level, state, piece, same_in_hand: held == Some(state.block()) })
 }
 
-fn server_click(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> bool {
+fn server_click(host: &mut dyn ServerHost, wake: &Mutex<Wake>, click: &BlockClick<'_>) -> bool {
     let Some(target) = clicked(host, click) else {
         return false;
     };
-    if target.same_in_hand && unroll(host, click, &target).is_some() {
+    if target.same_in_hand && unroll(host, wake, click, &target).is_some() {
         return true;
     }
     let room = Room { level: &Shown { host, level: target.level }, block: target.state.block() };
     let pieces = curtain::pieces(&room, click.pos, target.piece);
-    if !dress(host, click, &target, &pieces) {
+    if !dress(host, wake, click, &target, &pieces) {
         draw(&mut Served { host, level: target.level }, &pieces, click.pos, !target.piece.open);
     }
     true
@@ -532,7 +535,13 @@ fn design_of(host: &dyn Host, stack: &ItemStack, space: &str, kind: &str) -> Opt
 
 /// Pone en la cortina el dibujo del estandarte que se lleva en la mano, que no se gasta; uno liso se lo
 /// quita. Devuelve si ha cambiado algo.
-fn dress(host: &mut dyn ServerHost, click: &BlockClick<'_>, target: &Clicked, pieces: &[(Pos, Curtain)]) -> bool {
+fn dress(
+    host: &mut dyn ServerHost,
+    wake: &Mutex<Wake>,
+    click: &BlockClick<'_>,
+    target: &Clicked,
+    pieces: &[(Pos, Curtain)],
+) -> bool {
     let Some(stack) = click.stack else {
         return false;
     };
@@ -550,7 +559,7 @@ fn dress(host: &mut dyn ServerHost, click: &BlockClick<'_>, target: &Clicked, pi
     let allowed = host.player(click.player).and_then(|player| {
         Some(player.may_interact(host, click.pos)? && player.may_use_item_at(host, click.pos, face, stack)?)
     });
-    let changed = allowed == Some(true) && spread(host, target.level, pieces, design.as_ref());
+    let changed = allowed == Some(true) && spread(host, wake, target.level, pieces, design.as_ref());
     if changed {
         let at = middle(click.pos);
         target.level.play_sound(host, "minecraft:block.wool.place", at, SoundSource::Blocks, 1.0, 1.0);
@@ -559,7 +568,13 @@ fn dress(host: &mut dyn ServerHost, click: &BlockClick<'_>, target: &Clicked, pi
 }
 
 /// Reparte un dibujo entre unas piezas, o se lo quita. Devuelve si ha cambiado alguna.
-fn spread(host: &mut dyn ServerHost, level: LevelRef, pieces: &[(Pos, Curtain)], design: Option<&Design>) -> bool {
+fn spread(
+    host: &mut dyn ServerHost,
+    wake: &Mutex<Wake>,
+    level: LevelRef,
+    pieces: &[(Pos, Curtain)],
+    design: Option<&Design>,
+) -> bool {
     let Some((_, first)) = pieces.first() else {
         return false;
     };
@@ -571,8 +586,15 @@ fn spread(host: &mut dyn ServerHost, level: LevelRef, pieces: &[(Pos, Curtain)],
         };
         let new = design.map(|design| (design, cell));
         let old = entity.data(host).as_ref().and_then(Design::read);
-        if old.as_ref().map(|(design, cell)| (design, *cell)) != new {
-            changed |= entity.replace_data(host, Design::write(new)).is_ok();
+        let same = old.as_ref().map(|(design, cell)| (design, *cell)) == new;
+        if same || entity.replace_data(host, Design::write(new)).is_err() {
+            continue;
+        }
+        changed = true;
+        let mut level = Served { host, level };
+        if let Some(piece) = level.piece(*pos).filter(|piece| !piece.moving) {
+            lock(wake).fresh.insert(*pos);
+            level.change(*pos, Curtain { moving: true, ..piece });
         }
     }
     changed
@@ -580,7 +602,7 @@ fn spread(host: &mut dyn ServerHost, level: LevelRef, pieces: &[(Pos, Curtain)],
 
 /// Deja en la pieza recién puesta en `pos` su dibujo, o si es lisa el de la cortina que alarga, y lo vuelve
 /// a repartir entre todas las que lo comparten.
-fn hang(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, own: Option<Design>) {
+fn hang(host: &mut dyn ServerHost, wake: &Mutex<Wake>, level: LevelRef, pos: Pos, own: Option<Design>) {
     let shown = Shown { host, level };
     let Some((state, piece)) = shown.state(pos).and_then(|state| Some((state, read(&shown.facts(), state)?))) else {
         return;
@@ -591,7 +613,7 @@ fn hang(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, own: Option<Design
         return;
     };
     let pieces = curtain::pieces(&Alike { room, host, design: &design }, pos, piece);
-    spread(host, level, &pieces, Some(&design));
+    spread(host, wake, level, &pieces, Some(&design));
 }
 
 /// El dibujo que lleva ahora la pieza de `pos`.
@@ -628,7 +650,12 @@ fn draw(level: &mut impl Act, pieces: &[(Pos, Curtain)], pos: Pos, open: bool) {
 }
 
 /// Alarga la cortina hacia abajo con la que el jugador lleva en la mano. `None` si no cabe o no puede.
-fn unroll(host: &mut dyn ServerHost, click: &BlockClick<'_>, target: &Clicked) -> Option<()> {
+fn unroll(
+    host: &mut dyn ServerHost,
+    wake: &Mutex<Wake>,
+    click: &BlockClick<'_>,
+    target: &Clicked,
+) -> Option<()> {
     let block = target.state.block();
     let shown = Shown { host, level: target.level };
     let room = Room { level: &shown, block };
@@ -648,9 +675,9 @@ fn unroll(host: &mut dyn ServerHost, click: &BlockClick<'_>, target: &Clicked) -
     // Al ponerla así, `set_placed_by` no sabe con qué objeto: si lleva su propio dibujo se le deja, y la
     // cortina que alargaba vuelve a repartirse el suyo sin ella.
     if let Some(own) = design_of(host, stack, "cortinas:", "_curtain").flatten() {
-        hang(host, target.level, pos, Some(own));
+        hang(host, wake, target.level, pos, Some(own));
         if let Some(old) = worn(host, target.level, click.pos) {
-            hang(host, target.level, click.pos, Some(old));
+            hang(host, wake, target.level, click.pos, Some(old));
         }
     }
     target.level.play_sound(host, "minecraft:block.wool.place", middle(pos), SoundSource::Blocks, 1.0, 0.8);
