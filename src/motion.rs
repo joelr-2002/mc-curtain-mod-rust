@@ -6,7 +6,7 @@
 
 use crate::cloth::{self, Drape, EDGES, Fold, Pose, ROD, Sheet};
 use crate::curtain::{self, Curtain, Edge, Hang, Pos, World};
-use crate::touch::{self, Gap, Plane, Row, Touch, Walker};
+use crate::touch::{self, Gap, Parting, Plane, Row, Touch, Walker};
 use crate::wind::{self, Around, Exposure, Wind};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -374,26 +374,29 @@ impl Shape {
             return shape;
         }
 
-        let plane = Plane::of(&piece, pos);
-        let near: Vec<&touch::Contact> = contacts
-            .iter()
-            .filter(|contact| contact.plane() == plane)
-            .filter(|contact| (contact.split() - corner[0] - 8.0).abs() < 8.0 + f64::from(contact.reach()))
+        // Los extremos de la fila.
+        let (low, high) = (-16.0 * right as f32, 16.0 + 16.0 * left as f32);
+        let ends = [low, high].map(|x| corner[0] + f64::from(x));
+        let mut near: Vec<(f32, Parting)> = touch::partings(contacts, &Row { plane: Plane::of(&piece, pos), ends })
+            .into_iter()
+            .map(|parting| ((parting.split - corner[0]) as f32, parting))
             .collect();
-        let shifts = |contact: &touch::Contact, y: f32| contact.shifts(corner[2] + f64::from(y)).map(|n| n * shut);
-        shape.fine = near.iter().any(|contact| {
-            [0.0, 8.0, 16.0].into_iter().any(|y| shifts(contact, y).into_iter().any(|shift| shift > 0.03))
+        touch::keep_near(&mut near, [0.0, 16.0]);
+        let shifts = |parting: &Parting, y: f32| parting.shifts(corner[2] + f64::from(y)).map(|n| n * shut);
+        shape.fine = near.iter().any(|(_, parting)| {
+            [0.0, 8.0, 16.0].into_iter().any(|y| shifts(parting, y).into_iter().any(|shift| shift > 0.03))
         });
         let levels = shape.sheet(true).levels();
         if shape.fine {
-            // Los extremos de la fila.
-            let (low, high) = (-16.0 * right as f32, 16.0 + 16.0 * left as f32);
             for (level, y) in levels.iter().enumerate() {
-                for contact in &near {
-                    let split = (contact.split() - corner[0]) as f32;
-                    let at = shape.point(split, level);
-                    let gap = Gap::new(at, shifts(contact, *y), [at - low, high - at], contact.reach());
-                    shape.parts[level].push((split, gap));
+                for (split, parting) in &near {
+                    // Si alguien más la ha corrido ya por ahí, solo hace falta lo que falte.
+                    let rest = shape.slid(*split, *split);
+                    let from = [false, true].map(|to_left| shape.point(*split, to_left, level));
+                    let [right, left] = shifts(parting, *y);
+                    let shifts = [right - (rest - from[0]), left - (from[1] - rest)].map(|shift| shift.max(0.0));
+                    let gap = Gap::new(from, shifts, [from[0] - low, high - from[1]], parting.reach());
+                    shape.parts[level].push((*split, gap));
                 }
             }
         }
@@ -423,11 +426,11 @@ impl Shape {
                 }
             }
             let bar = corner[2] + f64::from(y + below);
-            for contact in &near {
-                let split = (contact.split() - corner[0]) as f32;
-                for (n, depth) in depths.iter_mut().enumerate() {
-                    *depth += shut * contact.push(2.0 * n as f32 - split, below, bar);
-                }
+            for (n, depth) in depths.iter_mut().enumerate() {
+                // Varios a la vez no se la llevan más lejos que el que más.
+                let pushes = near.iter().map(|(split, parting)| parting.push(2.0 * n as f32 - split, below, bar));
+                let (back, ahead) = pushes.fold((0.0f32, 0.0f32), |most, push| (most.0.min(push), most.1.max(push)));
+                *depth += shut * (back + ahead);
             }
             if hang == Hang::Wall {
                 // Detrás está la pared.
@@ -479,9 +482,11 @@ impl Shape {
         end + scale * (x - end)
     }
 
-    /// Dónde queda el punto de la tela que en reposo está en `x`.
-    fn point(&self, x: f32, level: usize) -> f32 {
-        self.parts[level].iter().fold(self.slid(x, x), |at, (split, gap)| gap.part(at, x > *split))
+    /// Dónde queda el punto de la tela que en reposo está en `x`. Si es justo por donde se abre, el del lado
+    /// que va hacia x = 16 cuando `to_left`.
+    fn point(&self, x: f32, to_left: bool, level: usize) -> f32 {
+        let side = |split: f32| if x == split { to_left } else { x > split };
+        self.parts[level].iter().fold(self.slid(x, x), |at, (split, gap)| gap.part(at, side(*split)))
     }
 }
 
@@ -568,6 +573,12 @@ mod tests {
             shapes
         }
 
+        /// Dónde empieza y acaba cada fila, con la medida de [`cloth::along`].
+        fn ends(&self) -> [f64; 2] {
+            let starts = || self.cells.keys().map(|pos| cloth::corner(self.facing, *pos)[0]);
+            [starts().fold(f64::MAX, f64::min), starts().fold(f64::MIN, f64::max) + 16.0]
+        }
+
         /// Los bordes de cada tira de una fila a la altura `y`, de derecha a izquierda y con la medida de
         /// [`cloth::along`].
         fn strips(&self, shapes: &BTreeMap<Pos, Shape>, row: i32, y: f32) -> Vec<(f64, f64)> {
@@ -588,9 +599,17 @@ mod tests {
         }
     }
 
+    /// Los huecos de una fila que va de `low` a `high`: los que hay entre dos tiras y los de los extremos.
+    fn gaps(strips: &[(f64, f64)], [low, high]: [f64; 2]) -> Vec<f64> {
+        let from = std::iter::once(low).chain(strips.iter().map(|strip| strip.1));
+        let to = strips.iter().map(|strip| strip.0).chain(std::iter::once(high));
+        from.zip(to).map(|(from, to)| to - from).collect()
+    }
+
     /// Las rendijas por las que se ve desde `eye`, en píxeles, lo que hay al otro lado de una cortina que
-    /// mira al norte y de la que se dibuja un solo lado. No cuenta el hueco que se abre en `split`.
-    fn holes(shapes: &BTreeMap<Pos, Shape>, front: bool, eye: [f32; 3], split: Option<f32>) -> Vec<[f32; 2]> {
+    /// mira al norte y de la que se dibuja un solo lado. No cuenta el hueco que se abre entre los bordes
+    /// `split` de sus tiras.
+    fn holes(shapes: &BTreeMap<Pos, Shape>, front: bool, eye: [f32; 3], split: &[f32]) -> Vec<[f32; 2]> {
         // Todo se lleva, visto desde ahí, a un mismo plano.
         let onto = |v: [f32; 3]| {
             let part = (8.0 - eye[2]) / (v[2] - eye[2]);
@@ -603,23 +622,29 @@ mod tests {
             let corner = pos.map(|n| 16.0 * n as f32);
             for (patch, place) in placed(shape.sheet(front), shape) {
                 for (n, face) in patch.faces.iter().enumerate() {
-                    let seen = face.corners.map(|v| {
+                    let world = face.corners.map(|v| {
                         let at = place(v);
-                        onto([at[0] + corner[0], at[1] + corner[1], at[2]])
+                        [at[0] + corner[0], at[1] + corner[1], at[2]]
                     });
+                    let seen = world.map(onto);
                     faces.push(seen);
                     if face.normal[2] == 0.0 {
                         continue;
                     }
                     let rest = face.corners.map(|v| [0, 1].map(|n| v[n] + patch.origin[n] + corner[n]));
                     let middle = (rest[0][1] + rest[1][1]) / 2.0;
-                    for (rest, seen) in rest.into_iter().zip(seen) {
+                    for (rest, (world, seen)) in rest.into_iter().zip(world.into_iter().zip(seen)) {
                         if rest[1] > 0.4 && rest[1] < ends[1] - 0.4 {
                             knots.push(seen);
                         }
-                        if n == 0 && split.is_some_and(|split| (rest[0] - split).abs() < 0.5) {
+                        if n == 0 && split.iter().any(|split| (rest[0] - split).abs() < 0.5) {
                             let level = beside.entry((pos[1], patch.origin[1] as i32)).or_default();
-                            level[usize::from(rest[1] < middle)].push(seen);
+                            let level = &mut level[usize::from(rest[1] < middle)];
+                            level.push(seen);
+                            // En un extremo, el hueco llega hasta el marco.
+                            if rest[0] <= 0.0 || rest[0] >= ends[0] {
+                                level.push(onto([rest[0], world[1], world[2]]));
+                            }
                         }
                     }
                 }
@@ -696,16 +721,29 @@ mod tests {
                 Some((0.4, 1.23, 0.1)),
                 Some((1.9, 0.72, -0.2)),
                 Some((0.3, 1.02, 0.4)),
+                Some((0.3, 0.3, 0.0)),
+                Some((0.65, 0.65, 0.0)),
+                Some((1.38, 1.38, 0.1)),
+                Some((1.31, 1.45, 0.0)),
+                Some((0.8, 0.62, 0.1)),
             ];
             for (n, at) in walks.into_iter().enumerate() {
                 let walkers = |k: i32| at.map(|(from, to, z)| walker(from + (to - from) * f64::from(k.min(25)) / 25.0, axis + z));
                 let frames = (0..50).map(|k| scene.frame(97.0 * n as f64 + f64::from(k), walkers(k).as_slice()));
                 let shapes = frames.last().unwrap();
-                // El borde entre las dos tiras que se separan.
-                let split = scene.stage.touch.contacts().first().map(|contact| 2.0 * (contact.split() as f32 / 2.0).round());
+                // El borde entre las dos tiras que se separan. La que está cambiando de lado casi no se ve, y
+                // entonces es entre las que tiene al lado.
+                let (pos, piece) = scene.cells.first_key_value().unwrap();
+                let row = Row { plane: Plane::of(piece, *pos), ends: scene.ends() };
+                let partings = touch::partings(scene.stage.touch.contacts(), &row);
+                let split = partings.first().map_or(Vec::new(), |parting| {
+                    let strip = parting.split as f32 / 2.0;
+                    let changing = (strip.fract() - 0.5).abs() < 0.25;
+                    if changing { vec![2.0 * strip.floor(), 2.0 * strip.ceil()] } else { vec![2.0 * strip.round()] }
+                });
                 assert_eq!(shapes.values().any(|shape| shape.fine), at.is_some());
                 for (front, eye) in eyes {
-                    let holes = holes(&shapes, front, eye, split);
+                    let holes = holes(&shapes, front, eye, &split);
                     assert!(holes.is_empty(), "{hang:?} {at:?} {front} {eye:?}: {} {:?}", holes.len(), holes.first());
                 }
             }
@@ -805,31 +843,44 @@ mod tests {
 
     #[test]
     fn a_player_parts_it_without_tearing_it() {
-        for (size, facing) in [([1, 2], Facing::North), ([2, 3], Facing::South), ([5, 2], Facing::North)] {
-            for step in 0..=6 {
-                let mut scene = Scene::new(size, facing, Hang::Center);
+        for (size, facing, hang) in [
+            ([1, 2], Facing::North, Hang::Center),
+            ([1, 3], Facing::South, Hang::Wall),
+            ([2, 3], Facing::South, Hang::Center),
+            ([3, 2], Facing::North, Hang::Wall),
+            ([5, 2], Facing::North, Hang::Center),
+        ] {
+            // De quien va pegado a un extremo a quien va pegado al otro.
+            for step in 0..=12 {
+                let mut scene = Scene::new(size, facing, hang);
                 let left = scene.facing.turned(1).normal()[0];
-                let at = 0.5 + f64::from(left) * (f64::from(size[0] - 1) * f64::from(step) / 6.0);
-                scene.frame(0.0, &[walker(at, -1.5)]);
+                let at = 0.5 + f64::from(left) * ((f64::from(size[0]) - 0.6) * f64::from(step) / 12.0 - 0.2);
+                let axis = f64::from(cloth::axis(hang)) / 16.0;
+                let plane = if facing == Facing::North { axis } else { 1.0 - axis };
+                scene.frame(0.0, &[walker(at, plane - 2.0)]);
+                let ends = scene.ends();
+                // Lo que cabe a cada lado de su centro: en una de un bloque de ancho, solo el cuerpo.
+                let half = if size[0] > 1 { 7.0 } else { 4.85 };
                 let mut parted = false;
                 for n in 1..=60 {
                     let time = f64::from(n);
-                    let walker = walker(at, -1.5 + 4.3 * time / 60.0);
+                    let walker = walker(at, plane - 2.0 + 4.3 * time / 60.0);
                     let shapes = scene.frame(time / 3.0, &[walker]);
                     let middle = cloth::along(facing, walker.feet)[0];
                     for (row, y) in (0..size[1]).flat_map(|row| [0.0, 5.0, 8.0, 13.0].map(|y| (row, y))) {
                         let strips = scene.strips(&shapes, row, y);
-                        // Van una tras otra, y los extremos no se sueltan.
-                        assert!(strips.windows(2).all(|pair| pair[0].1 <= pair[1].0 + 0.01), "{strips:?}");
-                        assert!(strips.iter().all(|strip| strip.1 >= strip.0 - 0.001), "{strips:?}");
-                        let ends = scene.strips(&Scene::new(size, facing, Hang::Center).frame(0.0, &[]), row, 0.0);
-                        assert!(near(strips[0].0, ends[0].0) && near(strips[strips.len() - 1].1, ends[ends.len() - 1].1));
-                        // A la altura de los hombros cabe el cuerpo, si hay tela de sobra.
-                        if (walker.feet[2] - 0.5).abs() < 0.1 && row == 1 && y < 8.0 {
-                            let gap = strips.windows(2).map(|pair| pair[1].0 - pair[0].1).fold(0.0, f64::max);
-                            let clear = strips.iter().all(|strip| strip.1 < middle - 7.0 || strip.0 > middle + 7.0);
-                            let roomy = middle - ends[0].0 > 24.0 && ends[ends.len() - 1].1 - middle > 24.0;
-                            assert!(gap > 7.0 && (clear || !roomy), "{size:?} {at}: {gap} {middle} {strips:?}");
+                        let seen = format!("{size:?} {facing:?} {hang:?} {at}, {row} {y}, {middle}: {strips:?}");
+                        // Van una tras otra, sin salirse, y no hay más que un hueco.
+                        let gaps = gaps(&strips, ends);
+                        assert!(gaps.iter().all(|gap| *gap > -0.01), "{seen}");
+                        assert!(gaps.iter().filter(|gap| **gap > 0.01).count() <= 1, "{seen}");
+                        assert!(strips.iter().all(|strip| strip.1 >= strip.0 - 0.001), "{seen}");
+                        // A la altura de los hombros cabe el cuerpo: no tiene tela delante.
+                        if (walker.feet[2] - plane).abs() < 0.1 && row == 1 && y < 8.0 {
+                            let clear = strips.iter().all(|strip| strip.1 < middle - half || strip.0 > middle + half);
+                            assert!(clear, "{seen}");
+                            // Y no se abre mucho más de lo que hace falta.
+                            assert!(gaps.iter().copied().fold(0.0, f64::max) < 20.0, "{seen}");
                             parted = true;
                         }
                     }
@@ -861,9 +912,10 @@ mod tests {
             let far = f64::from(facing.turned(1).normal()[0] * (size[0] - 1));
             let (low, high) = (far.min(0.0) - 0.8, far.max(0.0) + 1.8);
             let heights: Vec<(i32, f32)> = (0..size[1]).flat_map(|row| [0.0, 5.0, 8.0, 13.0].map(|y| (row, y))).collect();
+            let ends = scene.ends();
             let rest = scene.frame(0.0, &[]);
             let still: Vec<Vec<(f64, f64)>> = heights.iter().map(|(row, y)| scene.strips(&rest, *row, *y)).collect();
-            let (mut before, mut wide) = (still.clone(), 0);
+            let (mut before, mut wide) = (still, 0);
             for n in 1.. {
                 let time = f64::from(n) / f64::from(rate);
                 let walker = walker(low + 4.3 * time, z);
@@ -872,34 +924,67 @@ mod tests {
                 }
                 let shapes = scene.frame(20.0 * time, &[walker]);
                 let middle = cloth::along(facing, walker.feet)[0];
-                for ((row, y), (before, still)) in heights.iter().zip(before.iter_mut().zip(&still)) {
+                for ((row, y), before) in heights.iter().zip(&mut before) {
                     let strips = scene.strips(&shapes, *row, *y);
                     let seen = format!("{size:?} {facing:?} a {time}, {row} {y}, {middle}: {strips:?}");
-                    // Van una tras otra, los extremos no se sueltan y no hay más que un hueco.
-                    let gaps = || strips.windows(2).map(|pair| pair[1].0 - pair[0].1);
-                    assert!(gaps().all(|gap| gap > -0.01) && gaps().filter(|gap| *gap > 0.01).count() <= 1, "{seen}");
+                    // Van una tras otra, sin salirse, y no hay más que un hueco.
+                    let gaps = gaps(&strips, ends);
+                    assert!(gaps.iter().all(|gap| *gap > -0.01), "{seen}");
+                    assert!(gaps.iter().filter(|gap| **gap > 0.01).count() <= 1, "{seen}");
                     assert!(strips.iter().all(|strip| strip.1 >= strip.0 - 0.001), "{seen}");
-                    let (first, last) = (still[0].0, still[still.len() - 1].1);
-                    assert!(near(strips[0].0, first) && near(strips[strips.len() - 1].1, last), "{seen}");
-                    // Con tela de sobra a los dos lados, no hay ninguna donde está el cuerpo.
-                    if (first + 24.0..last - 24.0).contains(&middle) && f64::from(*y) + 16.0 * f64::from(*row) < 24.0 {
+                    // Donde está el cuerpo no hay tela.
+                    if (ends[0]..ends[1]).contains(&middle) && f64::from(*y) + 16.0 * f64::from(*row) < 24.0 {
                         assert!(strips.iter().all(|strip| strip.1 < middle - 6.5 || strip.0 > middle + 6.5), "{seen}");
                         wide += 1;
                     }
                     // Y nada salta de un fotograma a otro, salvo las que cambian de lado, que casi no
-                    // tienen ancho: el que les da tiempo a recuperar.
+                    // tienen ancho: el que les da tiempo a recuperar. Junto a un extremo cambian más deprisa.
                     for (old, new) in before.iter().zip(&strips) {
                         let moved = (new.0 - old.0).abs().max((new.1 - old.1).abs());
-                        let thin = (old.1 - old.0).max(new.1 - new.0) < 2.0 * 16.0 * 4.3 / f64::from(rate);
+                        let thin = (old.1 - old.0).max(new.1 - new.0) < 7.0 * 16.0 * 4.3 / f64::from(rate);
                         assert!(moved < 300.0 / f64::from(rate) || thin, "{seen}\n{old:?} {new:?}");
                     }
                     *before = strips;
                 }
             }
-            assert!(wide > 0 || size[0] <= 3, "{size:?}");
+            assert!(wide > 0, "{size:?}");
             // Al rato, como si nada.
             (0..400).for_each(|time| drop(scene.frame(200.0 + f64::from(time), &[])));
             assert!(scene.frame(601.0, &[]).values().all(Shape::is_still), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn those_who_cross_together_have_no_cloth_in_front() {
+        // Dos personas a la vez: por el mismo sitio, una al lado de la otra, por los dos extremos, separadas.
+        for (first, second) in [(2.5, 2.5), (2.2, 2.8), (0.3, 0.3), (0.3, 1.0), (4.7, 4.1), (0.3, 4.7), (1.0, 3.4), (2.0, 3.2)] {
+            for late in [0.0, 0.1, 0.4] {
+                let mut scene = Scene::new([5, 2], Facing::North, Hang::Center);
+                scene.frame(0.0, &[]);
+                let ends = scene.ends();
+                for n in 1..=90 {
+                    let time = f64::from(n) / 60.0;
+                    let people = [(first, 0.0), (second, late)].map(|(at, late)| walker(at, -1.5 + 4.3 * (time - late)));
+                    let people = [people[0], Walker { id: 8, ..people[1] }];
+                    let shapes = scene.frame(20.0 * time, &people);
+                    for (row, y) in [(0, 5.0), (0, 13.0), (1, 5.0), (1, 13.0)] {
+                        let strips = scene.strips(&shapes, row, y);
+                        let seen = format!("{first} {second} {late} a {time}, {row} {y}: {strips:?}");
+                        assert!(gaps(&strips, ends).iter().all(|gap| *gap > -0.01), "{seen}");
+                        assert!(strips.iter().all(|strip| strip.1 >= strip.0 - 0.001), "{seen}");
+                        for walker in people.iter().filter(|walker| (walker.feet[2] - 0.5).abs() < 0.1 && row == 0 || row == 1 && y < 8.0 && (walker.feet[2] - 0.5).abs() < 0.1) {
+                            let middle = 16.0 * walker.feet[0];
+                            assert!(strips.iter().all(|strip| strip.1 < middle - 5.0 || strip.0 > middle + 5.0), "{middle} {seen}");
+                        }
+                        // Y no se abre mucho más de lo que hace falta para los dos.
+                        let apart = 16.0 * f64::abs(first - second);
+                        let widest = gaps(&strips, ends).into_iter().fold(0.0, f64::max);
+                        assert!(widest < 18.0 + apart.min(18.0) + 6.0, "{widest} {seen}");
+                    }
+                }
+                (0..400).for_each(|time| drop(scene.frame(40.0 + f64::from(time), &[])));
+                assert!(scene.frame(441.0, &[]).values().all(Shape::is_still));
+            }
         }
     }
 

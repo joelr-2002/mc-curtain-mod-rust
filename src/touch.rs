@@ -2,9 +2,10 @@
 //! detrás.
 //!
 //! Quien llega a una cortina cerrada la abre por donde va a cruzarla: la tela se corre por la barra
-//! hacia los dos lados, lo justo para el cuerpo, y se va un poco con él. Si anda a lo largo de ella, el
-//! hueco es siempre el mismo y va con él. Al irse, se cierra y se queda un momento balanceándose. Es solo
-//! lo que se ve: la cortina no frena a nadie.
+//! hacia los dos lados, lo justo para el cuerpo, y se va un poco con él. Pegado a un extremo no cabe a los
+//! dos lados, y se recoge entera hacia dentro. Si anda a lo largo de ella, el hueco es siempre el mismo y
+//! va con él. Al irse, se cierra y se queda un momento balanceándose. Es solo lo que se ve: la cortina no
+//! frena a nadie.
 
 use crate::cloth;
 use crate::curtain::{Curtain, Facing, Hang, Pos};
@@ -14,9 +15,6 @@ use std::f32::consts::TAU;
 /// Lo que le falta a un cuerpo para llegar al plano de la barra, en píxeles, cuando empieza a apartar
 /// la tela. Cuando llega, ya la tiene apartada del todo.
 const GRAZE: f32 = 6.4;
-
-/// Lo que puede salirse por un extremo de la fila sin dejar de tocarla.
-const OUTSIDE: f64 = 5.0;
 
 /// Lo que se aparta, a lo ancho, del punto por el que la abrió antes de llevárselo consigo, por cada
 /// píxel que necesita a cada lado.
@@ -118,7 +116,7 @@ impl Spring {
 pub struct Contact {
     who: u32,
     plane: Plane,
-    /// El punto de la tela por el que se abre, a lo ancho.
+    /// El punto por el que la abre si hay tela de sobra a los dos lados, a lo ancho.
     split: f64,
     /// Dónde está el hueco a lo ancho, que es donde él mientras no lo deje, y a qué altura tiene los pies.
     at: f64,
@@ -158,24 +156,36 @@ impl Body {
         const PERSON: [(f32, f32); 5] = [(0.0, 0.89), (0.6, 1.0), (0.82, 1.0), (0.9, 0.72), (1.0, 0.61)];
         const LUMP: [(f32, f32); 3] = [(0.0, 0.95), (0.7, 1.0), (1.0, 0.8)];
         let sides: &[(f32, f32)] = if self.upright { &PERSON } else { &LUMP };
-        let part = y / self.tall().max(0.1);
-        let (first, last) = (sides[0].1, sides[sides.len() - 1].1);
-        let wide = if part <= 0.0 {
-            first * (y / 10.0).exp()
-        } else {
-            sides
-                .windows(2)
-                .find(|pair| part <= pair[1].0)
-                .map(|pair| pair[0].1 + (pair[1].1 - pair[0].1) * (part - pair[0].0) / (pair[1].0 - pair[0].0))
-                .unwrap_or_else(|| last * ((self.tall() - y) / 12.0).exp())
-        };
-        wide * self.widest()
+        let part = (y / self.tall().max(0.1)).clamp(0.0, 1.0);
+        let wide = sides
+            .windows(2)
+            .find(|pair| part <= pair[1].0)
+            .map(|pair| pair[0].1 + (pair[1].1 - pair[0].1) * (part - pair[0].0) / (pair[1].0 - pair[0].0));
+        wide.unwrap_or(1.0) * self.fade(y) * self.widest()
+    }
+
+    /// Lo que se nota a la altura `y` sobre los pies: todo a lo alto del cuerpo, y cada vez menos por
+    /// debajo y por encima.
+    fn fade(&self, y: f32) -> f32 {
+        (y / 10.0).min((self.tall() - y) / 12.0).min(0.0).exp()
     }
 
     /// Lo que empuja la tela al pasar, comparado con una persona.
     fn weight(&self) -> f32 {
         (self.size[0] * self.size[1] / (0.6 * 1.8)).sqrt().clamp(0.3, 1.3)
     }
+}
+
+impl Walker {
+    /// Lo que necesita a cada lado de su centro por donde es más ancho, con quien lleve encima.
+    fn widest(&self) -> f32 {
+        self.rider.map_or(0.0, |(_, body)| body.widest()).max(self.body.widest())
+    }
+}
+
+/// La tela que cabe, bien apretada, donde queda este sitio.
+fn fits(room: f64) -> f64 {
+    room.max(0.0) / f64::from(1.0 - SQUEEZE)
 }
 
 /// De 0 a 1, arrancando y frenando con suavidad.
@@ -185,49 +195,40 @@ pub fn smooth(n: f32) -> f32 {
 }
 
 impl Contact {
-    pub fn plane(&self) -> Plane {
-        self.plane
-    }
-
-    /// El punto por el que se abre, con la medida de [`cloth::along`].
-    pub fn split(&self) -> f64 {
-        self.split
-    }
-
     /// Lo que necesita a cada lado de su centro por donde es más ancho, con quien lleve encima.
     fn widest(&self) -> f32 {
         self.rider.map_or(0.0, |(_, body)| body.widest()).max(self.body.widest())
     }
 
-    /// Hasta dónde se nota a cada lado del punto por el que se abre.
-    pub fn reach(&self) -> f32 {
-        (1.5 / SQUEEZE * self.widest()).max(REACH)
+    /// Si toca una fila de tela.
+    fn touches(&self, row: &Row) -> bool {
+        let widest = f64::from(self.widest());
+        self.plane == row.plane && (row.ends[0] - widest..=row.ends[1] + widest).contains(&self.at)
     }
 
-    /// Lo que se corre la tela a la altura `height` hacia x = 0 y hacia x = 16.
-    pub fn shifts(&self, height: f64) -> [f32; 2] {
-        let rider = self.rider.map_or(0.0, |(feet, body)| body.room((height - feet) as f32));
-        let room = self.body.room((height - self.feet) as f32).max(rider);
-        let aside = (self.at - self.split) as f32;
-        [room - aside, room + aside].map(|shift| (self.open.at * shift).max(0.0))
+    /// Si está en el mismo plano que `other` y a su altura.
+    fn is_beside(&self, other: &Contact) -> bool {
+        let top = |one: &Contact| {
+            let tops = std::iter::once((one.feet, one.body)).chain(one.rider);
+            tops.map(|(feet, body)| feet + f64::from(body.tall())).fold(f64::MIN, f64::max)
+        };
+        self.plane == other.plane && self.feet < top(other) && other.feet < top(self)
     }
 
-    /// Lo que se va hacia atrás la tela que está a `away` píxeles del hueco, a lo ancho, y cuelga `below`
-    /// por debajo de la barra, que está a la altura `bar`.
-    pub fn push(&self, away: f32, below: f32, bar: f64) -> f32 {
-        let near = (1.0 - away.abs() / self.reach()).max(0.0);
-        // La barra no se mueve, y lo que hay entre ella y el cuerpo va detrás de él.
-        let body = (bar - self.feet) as f32 - 0.6 * self.body.tall();
-        self.push.at * near * near * (below / (body + 10.0).max(24.0)).clamp(0.0, 1.0)
+    /// Lo que ocupa a lo ancho en una fila de `wide` píxeles con la parte `open` de su hueco abierta.
+    fn span(&self, open: f32, wide: f64) -> [f64; 2] {
+        // En una estrecha no hay sitio para apartar tanta.
+        let widest = f64::from(self.widest()).min(f64::from(SQUEEZE) / 2.0 * wide);
+        let half = f64::from(open.clamp(0.0, 1.0)) * widest;
+        [self.at - half, self.at + half]
     }
 
     fn is_over(&self) -> bool {
         !self.held && self.open.is_still(0.004) && self.push.is_still(0.05)
     }
 
-    /// En `time` segundos se ha movido `moved` píxeles a lo ancho, hasta `at`. El hueco va con él, sin
-    /// salirse de la fila, que va de `low` a `high`.
-    fn follow(&mut self, at: f64, moved: f64, time: f32, [low, high]: [f64; 2]) {
+    /// En `time` segundos se ha movido `moved` píxeles a lo ancho, hasta `at`. El hueco va con él.
+    fn follow(&mut self, at: f64, moved: f64, time: f32) {
         let part = f64::from(1.0 - (-time / CATCH).exp());
         self.at += moved + (at - moved - self.at) * part;
         let stray = self.at - self.split;
@@ -236,8 +237,20 @@ impl Contact {
         let over = stray.abs() - if stray * moved < 0.0 { drag.max(AHEAD) } else { drag };
         if over > 0.0 {
             let by = over.min(moved.abs()).max(over * part);
-            self.split = (self.split + by.copysign(stray)).clamp(low + 2.0, high - 2.0);
+            self.split += by.copysign(stray);
         }
+    }
+
+    /// Entre dos que apartan la misma tela solo queda la que cabe. Muy juntos no cabe ninguna, y pasan por
+    /// el mismo hueco: el que acaba de llegar, por el que ya estaba abierto.
+    fn share(&mut self, other: &mut Contact) {
+        let (near, far) = if self.at <= other.at { (self, other) } else { (other, self) };
+        let most = fits(far.at - near.at - f64::from(near.widest() + far.widest()));
+        let between = far.split - near.split;
+        let by = between - between.clamp(0.0, most);
+        let part = f64::from(far.open.at / (near.open.at + far.open.at));
+        near.split += by * part;
+        far.split -= by * (1.0 - part);
     }
 
     fn advance(&mut self, open: f32, push: f32, time: f32) {
@@ -249,15 +262,102 @@ impl Contact {
     }
 }
 
+/// Cómo abre alguien una fila de tela.
+#[derive(Clone, Copy, Debug)]
+pub struct Parting<'a> {
+    contact: &'a Contact,
+    /// El punto por el que la abre, con la medida de [`cloth::along`]. La tela se reparte a sus lados.
+    pub split: f64,
+}
+
+impl Parting<'_> {
+    /// Lo que se ha apartado de ese punto quien la abre.
+    fn aside(&self) -> f32 {
+        (self.contact.at - self.split) as f32
+    }
+
+    /// Hasta dónde se nota a cada lado del punto por el que se abre.
+    pub fn reach(&self) -> f32 {
+        let widest = self.contact.widest();
+        ((1.5 * widest).max(widest + self.aside().abs()) / SQUEEZE).max(REACH)
+    }
+
+    /// Lo que se corre la tela a la altura `height` hacia x = 0 y hacia x = 16. Negativo es lo que aún puede
+    /// acercársele la de ese lado sin tocarlo.
+    pub fn shifts(&self, height: f64) -> [f32; 2] {
+        let Contact { feet, body, rider, open, .. } = *self.contact;
+        let (room, fade) = std::iter::once((feet, body))
+            .chain(rider)
+            .map(|(feet, body)| ((height - feet) as f32, body))
+            .map(|(y, body)| (body.room(y), body.fade(y)))
+            .fold((0.0f32, 0.0f32), |most, one| (most.0.max(one.0), most.1.max(one.1)));
+        let aside = fade * self.aside();
+        [room - aside, room + aside].map(|shift| open.at * shift)
+    }
+
+    /// Lo que se va hacia atrás la tela que está a `away` píxeles del hueco, a lo ancho, y cuelga `below`
+    /// por debajo de la barra, que está a la altura `bar`.
+    pub fn push(&self, away: f32, below: f32, bar: f64) -> f32 {
+        let near = (1.0 - away.abs() / self.reach()).max(0.0);
+        // La barra no se mueve, y lo que hay entre ella y el cuerpo va detrás de él.
+        let body = (bar - self.contact.feet) as f32 - 0.6 * self.contact.body.tall();
+        self.contact.push.at * near * near * (below / (body + 10.0).max(24.0)).clamp(0.0, 1.0)
+    }
+}
+
+/// Cómo abren entre todos una fila de tela, de los que la tocan. Entre uno y un extremo, o entre dos, solo
+/// queda la tela que cabe: pegado a un extremo no cabe ninguna, y se va toda hacia el otro lado.
+pub fn partings<'a>(contacts: &'a [Contact], row: &Row) -> Vec<Parting<'a>> {
+    let [low, high] = row.ends;
+    let found: Vec<&Contact> = contacts.iter().filter(|contact| contact.touches(row)).collect();
+    let split = |contact: &Contact| {
+        // Los demás cuentan según lo abierto que tengan ya su hueco.
+        let others = found.iter().filter(|other| !std::ptr::eq(**other, contact) && other.is_beside(contact));
+        let mut spans: Vec<_> = others.map(|other| other.span(other.open.at, high - low)).collect();
+        spans.push(contact.span(1.0, high - low));
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        // Lo que queda libre a cada lado de él.
+        let (mut free, mut edge) = ([0.0; 2], low);
+        for [from, to] in spans.into_iter().chain([[high, high]]) {
+            free[usize::from(from > contact.at)] += (from.min(high) - edge).max(0.0);
+            edge = edge.max(to);
+        }
+        let [from, to] = [high - fits(free[1]), low + fits(free[0])];
+        // Si no cabe toda, le toca por igual a cada lado.
+        let split = if from <= to { contact.split.clamp(from, to) } else { (from + to) / 2.0 };
+        split.clamp(low, high)
+    };
+    found.iter().map(|contact| Parting { contact, split: split(contact) }).collect()
+}
+
+/// Deja en `partings`, cada uno con el punto por el que abre, solo los que mueven la tela que va de `low` a
+/// `high`. Uno corre también la que otro abre, así que cuentan los que mueven a esos, estén donde estén.
+pub fn keep_near(partings: &mut Vec<(f32, Parting)>, [mut low, mut high]: [f32; 2]) {
+    let most = partings.iter().map(|(_, parting)| parting.reach()).fold(0.0, f32::max);
+    let more = if partings.len() > 1 { SQUEEZE * most } else { 0.0 };
+    let mut from = [f32::MAX, f32::MIN];
+    while from != [low, high] {
+        from = [low, high];
+        for (split, parting) in partings.iter() {
+            let reach = parting.reach() + more;
+            if split + reach > low && split - reach < high {
+                (low, high) = (low.min(*split), high.max(*split));
+            }
+        }
+    }
+    partings.retain(|(split, _)| (low..=high).contains(split));
+}
+
 /// El hueco que hay en una pieza a una altura.
 #[derive(Clone, Copy, Debug)]
 pub struct Gap {
-    split: f32,
     sides: [Side; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Side {
+    /// Dónde empieza la tela de ese lado, y lo que se corre.
+    from: f32,
     shift: f32,
     reach: f32,
     /// Lo deprisa que se deja de notar al alejarse, entre 1 y 2.
@@ -265,21 +365,22 @@ struct Side {
 }
 
 impl Gap {
-    /// El que se abre en `split` si a cada lado hay `ends` píxeles de tela y se nota hasta `reach`.
-    pub fn new(split: f32, shifts: [f32; 2], ends: [f32; 2], reach: f32) -> Self {
+    /// El que se abre si la tela de cada lado empieza en `from`, que es el mismo sitio si no estaba ya
+    /// abierta, hay `ends` píxeles de ella y se nota hasta `reach`.
+    pub fn new(from: [f32; 2], shifts: [f32; 2], ends: [f32; 2], reach: f32) -> Self {
         let side = |n: usize| {
             let reach = ends[n].clamp(0.01, reach);
             let shift = shifts[n].min(SQUEEZE * reach);
-            Side { shift, reach, fade: (SQUEEZE * reach / shift.max(0.001)).clamp(1.0, 2.0) }
+            Side { from: from[n], shift, reach, fade: (SQUEEZE * reach / shift.max(0.001)).clamp(1.0, 2.0) }
         };
-        Self { split, sides: [side(0), side(1)] }
+        Self { sides: [side(0), side(1)] }
     }
 
     /// Dónde queda el punto `x`, que está del lado de x = 16 si `left`. Las tiras se aprietan junto al
-    /// hueco sin llegar a cruzarse, y las del extremo de la fila no se mueven.
+    /// hueco sin llegar a cruzarse, y el extremo hacia el que van no se mueve.
     pub fn part(&self, x: f32, left: bool) -> f32 {
         let side = self.sides[usize::from(left)];
-        let away = if left { x - self.split } else { self.split - x };
+        let away = if left { x - side.from } else { side.from - x };
         let near = (1.0 - away / side.reach).clamp(0.0, 1.0);
         let by = side.shift * near * (2.0 - side.fade + (side.fade - 1.0) * near);
         if left { x + by } else { x - by }
@@ -293,7 +394,8 @@ impl Gap {
         let given = 1.0 - past.abs();
         if given > 0.0 {
             let (near, far) = if left { (0, 1) } else { (1, 0) };
-            let lip = self.split + if left { self.sides[1].shift } else { -self.sides[0].shift };
+            let side = self.sides[usize::from(left)];
+            let lip = side.from + if left { side.shift } else { -side.shift };
             // No se la ve cruzar: se queda sin ancho junto a las de un lado y lo recupera junto a las del
             // otro. Donde apenas hay hueco, lo tapa.
             let gone = lip + (strip[far] - lip) * given;
@@ -344,6 +446,14 @@ impl Touch {
         for (contact, (open, push)) in self.contacts.iter_mut().zip(wanted) {
             contact.advance(open, push, time);
         }
+        for n in 1..self.contacts.len() {
+            let (before, [contact, ..]) = self.contacts.split_at_mut(n) else { unreachable!() };
+            for other in before {
+                if other.is_beside(contact) && other.open.at.min(contact.open.at) > SEEN {
+                    contact.share(other);
+                }
+            }
+        }
         self.contacts.retain(|contact| !contact.is_over());
     }
 
@@ -361,13 +471,16 @@ impl Touch {
         let [at, depth, feet] = cloth::along(plane.facing, walker.feet);
         let away = (depth - plane.depth) as f32;
         let open = smooth(1.0 - (away.abs() - walker.body.half()) / GRAZE);
-        if open <= 0.0 || at < low - OUTSIDE || at > high + OUTSIDE {
+        // Aunque se salga por un extremo, la toca con el costado.
+        let widest = f64::from(walker.widest());
+        if open <= 0.0 || at < low - widest || at > high + widest {
             return;
         }
         let [across, onwards, _] = speed.map_or([0.0; 3], |speed| cloth::along(plane.facing, speed));
         let moved = across * f64::from(time);
-        // Solo hay un hueco suyo en cada fila: el que se lleva, el que dejó sin cerrar o el que está al lado.
-        let near = f64::from(NEARBY * walker.body.widest()).max(OUTSIDE + 3.0);
+        // Solo hay un hueco suyo por ahí: el que se lleva, aunque pase de una cortina a la de al lado, el que
+        // dejó sin cerrar o el que está cerca.
+        let near = (f64::from(NEARBY) * widest).max(8.0);
         let mine = |contact: &Contact| {
             let stray = (contact.split - at).abs();
             let here = contact.who == walker.id && contact.plane == plane && !contact.held;
@@ -377,7 +490,8 @@ impl Touch {
                 _ if stray < near => 2,
                 _ => return None,
             };
-            (here && low <= contact.split && contact.split <= high).then_some((order, stray))
+            let beside = 2.0 * widest;
+            (here && low - beside <= contact.split && contact.split <= high + beside).then_some((order, stray))
         };
         let known = self
             .contacts
@@ -390,7 +504,7 @@ impl Touch {
                 // La abre por donde va a cruzarla.
                 let left = f64::from(-away) / onwards;
                 let ahead = if left > 0.0 && left < 1.0 { (across * left).clamp(-AHEAD, AHEAD) } else { 0.0 };
-                let split = (2.0 * ((at + ahead) / 2.0).round()).clamp(low + 2.0, high - 2.0);
+                let split = 2.0 * ((at + ahead) / 2.0).round();
                 self.contacts.push(Contact {
                     who: walker.id,
                     plane,
@@ -412,7 +526,7 @@ impl Touch {
         (contact.feet, contact.held) = (feet, true);
         contact.body = walker.body;
         contact.rider = walker.rider.map(|(feet, body)| (16.0 * feet, body));
-        contact.follow(at, moved, time, row.ends);
+        contact.follow(at, moved, time);
         // Andando, se la lleva por delante.
         wanted[known] = (open, PUSH * walker.body.weight() * open * (onwards as f32 / 40.0).clamp(-1.0, 1.0));
     }
@@ -430,6 +544,11 @@ mod tests {
     const PERSON: Body = Body { size: [0.6, 1.8], upright: true };
     const CHICKEN: Body = Body { size: [0.4, 0.7], upright: false };
     const HORSE: Body = Body { size: [1.4, 1.6], upright: false };
+
+    /// Cómo abre `contact`, él solo, una fila de `width` bloques.
+    fn parting(contact: &Contact, width: f64) -> Parting<'_> {
+        partings(std::slice::from_ref(contact), &row(width)).pop().expect("la toca")
+    }
 
     /// Alguien que pasa por x = `at` a los `time` segundos andando a `speed` bloques por segundo.
     fn walker(at: f64, speed: f64, time: f64) -> Walker {
@@ -492,8 +611,10 @@ mod tests {
             (2.0, [9.0, 9.0], [2.0, 14.0]),
             (40.0, [15.0, 3.0], [40.0, 40.0]),
             (40.0, [0.0, 23.0], [40.0, 40.0]),
+            (0.0, [0.0, 16.0], [0.0, 80.0]),
+            (16.0, [14.0, 0.0], [16.0, 0.0]),
         ] {
-            let gap = Gap::new(split, shifts, ends, REACH);
+            let gap = Gap::new([split; 2], shifts, ends, REACH);
             let (low, high) = (split - ends[0], split + ends[1]);
             let points = |left: bool| {
                 let (from, to) = if left { (split, high) } else { (low, split) };
@@ -501,13 +622,13 @@ mod tests {
             };
             let all = [points(false), points(true)].concat();
             assert!(all.windows(2).all(|pair| pair[1] >= pair[0]), "{gap:?}");
-            assert!((all[0] - low).abs() < 0.001 && (all[all.len() - 1] - high).abs() < 0.001, "{gap:?}");
+            assert!((all[0] - low).abs() < 0.01 && (all[all.len() - 1] - high).abs() < 0.01, "{gap:?}");
         }
     }
 
     /// Las tiras de una fila de 80 píxeles que se abre `shift` a cada lado de `split`.
     fn strips(split: f32, shift: f32) -> Vec<[f32; 2]> {
-        let gap = Gap::new(split, [shift; 2], [split, 80.0 - split], REACH);
+        let gap = Gap::new([split; 2], [shift; 2], [split, 80.0 - split], REACH);
         (0..40).map(|n| 2.0 * n as f32).map(|x| gap.strip([x, x + 2.0], split - x - 1.0)).collect()
     }
 
@@ -586,15 +707,17 @@ mod tests {
                 held += 1;
                 let at = 16.0 * feet(time)[0];
                 assert!((contact.at - at).abs() < 0.001, "{body:?} a {time}: {at} {contact:?}");
-                if (2.0..=78.0).contains(&at) {
-                    let most = f64::from(DRAG * body.widest()) + 0.01;
-                    let entering = at < 2.0 + most;
-                    assert!((contact.split - at).abs() <= most || entering, "{body:?} a {time}: {at} {contact:?}");
-                    // Y cabe: hay sitio por delante y por detrás.
-                    let [back, front] = contact.shifts(4.0).map(f64::from);
-                    let half = f64::from(contact.open.at * body.half());
-                    assert!(contact.split - back <= at - half && contact.split + front >= at + half, "{contact:?}");
-                }
+                let most = f64::from(DRAG * body.widest()) + 0.01;
+                assert!((contact.split - at).abs() <= most, "{body:?} a {time}: {at} {contact:?}");
+                // Y cabe: por delante y por detrás hay sitio, o no queda tela. Y la que queda da para tanto.
+                let Parting { split, .. } = parting(contact, 5.0);
+                let [back, front] = parting(contact, 5.0).shifts(4.0).map(f64::from);
+                let half = f64::from(contact.open.at * body.half());
+                assert!(split <= 0.0 || split - back <= at - half, "{body:?} a {time}: {at} {contact:?}");
+                assert!(split >= 80.0 || split + front >= at + half, "{body:?} a {time}: {at} {contact:?}");
+                let squeezed = [split, 80.0 - split].map(|cloth| f64::from(SQUEEZE) * cloth + 0.01);
+                assert!(split <= 0.0 || back <= squeezed[0], "{body:?} a {time}: {at} {split} {back}");
+                assert!(split >= 80.0 || front <= squeezed[1], "{body:?} a {time}: {at} {split} {front}");
             });
             assert!(f64::from(held) > 0.9 * 80.0 / 16.0 / speed * f64::from(rate), "{body:?}: {held}");
             // Al irse, se cierra.
@@ -616,8 +739,9 @@ mod tests {
                 left += i32::from(touch.contacts().iter().all(|contact| !contact.held));
                 // Y cuando está abierta del todo, cabe.
                 if let Some(contact) = open.first().filter(|contact| contact.held && contact.open.at > 0.9) {
-                    let (at, [back, front]) = (16.0 * feet(time)[0], contact.shifts(16.0).map(f64::from));
-                    let fits = contact.split - back < at - 5.5 && contact.split + front > at + 5.5;
+                    let (at, parting) = (16.0 * feet(time)[0], parting(contact, 5.0));
+                    let [back, front] = parting.shifts(16.0).map(f64::from);
+                    let fits = parting.split - back < at - 5.5 && parting.split + front > at + 5.5;
                     assert!(fits, "{n} a {time}: {at} {contact:?}");
                 }
             });
@@ -626,22 +750,78 @@ mod tests {
     }
 
     #[test]
-    fn each_curtain_has_its_own_gap() {
-        // Dos cortinas seguidas, en el mismo plano y con un bloque entre las dos.
-        let rows = |walker: &Walker| {
-            let ends = if walker.feet[0] < 2.5 { [0.0, 32.0] } else { [48.0, 80.0] };
-            vec![Row { ends, ..row(5.0) }]
+    fn each_curtain_opens_while_they_touch_it() {
+        // Dos cortinas seguidas en el mismo plano: con un bloque entre las dos, o pegadas.
+        for curtains in [[[0.0, 32.0], [48.0, 80.0]], [[0.0, 32.0], [32.0, 80.0]]] {
+            let border = (curtains[0][1] + curtains[1][0]) / 2.0;
+            let rows = |walker: &Walker| {
+                vec![Row { ends: curtains[usize::from(16.0 * walker.feet[0] > border)], ..row(5.0) }]
+            };
+            let mut seen = [0, 0];
+            watch((60, 2.0), PERSON, |time| [4.3 * time - 1.0, 0.0, 0.5], rows, |time, touch| {
+                let at = 16.0 * (4.3 * time - 1.0);
+                for (ends, seen) in curtains.into_iter().zip(&mut seen) {
+                    let opens = |one: &Parting| {
+                        let cloth = [one.split - ends[0], ends[1] - one.split];
+                        one.shifts(16.0).into_iter().zip(cloth).any(|(shift, cloth)| shift > 1.5 && cloth > 0.0)
+                    };
+                    let partings = partings(touch.contacts(), &Row { ends, ..row(5.0) });
+                    let open: Vec<_> = partings.into_iter().filter(opens).collect();
+                    let touches = at > ends[0] - 9.0 && at < ends[1] + 9.0;
+                    assert!(open.len() <= usize::from(touches), "{curtains:?} a {time}: {at} {open:?}");
+                    // La abre por su tela, y hasta donde llega el cuerpo.
+                    for one in open {
+                        assert!((ends[0]..=ends[1]).contains(&one.split), "{curtains:?} a {time}: {at} {one:?}");
+                        *seen += 1;
+                    }
+                }
+            });
+            assert!(seen.into_iter().all(|frames| frames > 30), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn it_goes_aside_whole_for_who_hugs_an_end() {
+        for (width, body) in [(1.0, PERSON), (2.0, PERSON), (5.0, PERSON), (1.0, CHICKEN), (3.0, HORSE)] {
+            let whole = 16.0 * width;
+            // De fuera a fuera, por delante de toda la tela y pasando por cada sitio como si la cruzara ahí.
+            let splits: Vec<f64> = (-90..=10 * whole as i32 + 90)
+                .map(|n| f64::from(n) / 10.0)
+                .filter_map(|at| {
+                    let mut touch = Touch::default();
+                    let feet = [at / 16.0, 0.0, 0.5];
+                    touch.advance(&[Walker { id: 7, feet, body, rider: None }], 0.05, |_| vec![row(width)]);
+                    let split = partings(touch.contacts(), &row(width)).first()?.split;
+                    // Pegado a un extremo, toda la tela está al otro lado.
+                    assert!(at > f64::from(body.half()) + 0.5 || split == 0.0, "{width} {body:?}: {at} {split}");
+                    assert!(at < whole - f64::from(body.half()) - 0.5 || split == whole, "{width} {body:?}: {at} {split}");
+                    Some(split)
+                })
+                .collect();
+            assert!(splits.len() > 10 * whole as usize, "{width} {body:?}: {}", splits.len());
+            // Poco a poco: nunca pasa de golpe de un lado al otro.
+            assert!(splits.windows(2).all(|pair| (-0.001..2.4).contains(&(pair[1] - pair[0]))), "{width} {body:?}: {splits:?}");
+        }
+    }
+
+    #[test]
+    fn two_who_go_together_share_the_gap() {
+        let two = |apart: f64, time: f64| {
+            [(7, 0.0), (8, apart)].map(|(id, by)| Walker { id, ..walker(2.5 + by / 16.0, 4.3, time) })
         };
-        let mut seen = [0, 0];
-        watch((60, 2.0), PERSON, |time| [4.3 * time - 1.0, 0.0, 0.5], rows, |time, touch| {
-            assert!(touch.contacts().len() <= 2);
-            for contact in touch.contacts() {
-                let [first, second] = [(2.0..=30.0), (50.0..=78.0)].map(|inside| inside.contains(&contact.split));
-                assert!(first || second, "{time}: {contact:?}");
-                seen[usize::from(second)] += i32::from(contact.held);
+        for (apart, together) in [(0.0, true), (8.0, true), (17.0, true), (30.0, false), (-12.0, true), (-30.0, false)] {
+            let mut touch = Touch::default();
+            for n in 0..=60 {
+                touch.advance(&two(apart, f64::from(n - 60) / 60.0), 1.0 / 60.0, |_| vec![row(7.0)]);
             }
-        });
-        assert!(seen.into_iter().all(|frames| frames > 20), "{seen:?}");
+            let [first, second] = touch.contacts() else { panic!("{apart}: {:?}", touch.contacts()) };
+            assert_eq!((first.split - second.split).abs() < 0.001, together, "{apart}: {first:?} {second:?}");
+            // El hueco es para los dos.
+            for (parting, at) in partings(touch.contacts(), &row(7.0)).iter().zip([40.0, 40.0 + apart]) {
+                let [back, front] = parting.shifts(16.0).map(f64::from);
+                assert!(parting.split - back < at - 6.0 && parting.split + front > at + 6.0, "{apart}: {parting:?}");
+            }
+        }
     }
 
     #[test]
@@ -669,7 +849,7 @@ mod tests {
 
     #[test]
     fn who_is_far_or_beside_it_does_not_touch_it() {
-        for feet in [[2.5, 0.0, 1.3], [2.5, 0.0, -0.3], [5.5, 0.0, 0.5], [-0.5, 0.0, 0.5]] {
+        for feet in [[2.5, 0.0, 1.3], [2.5, 0.0, -0.3], [5.6, 0.0, 0.5], [-0.6, 0.0, 0.5]] {
             let mut touch = Touch::default();
             for _ in 0..3 {
                 touch.advance(&[Walker { feet, ..walker(0.0, 0.0, 0.0) }], 0.05, |_| vec![row(5.0)]);
@@ -683,7 +863,7 @@ mod tests {
         let mut touch = Touch::default();
         (0..30).for_each(|_| touch.advance(&[walker], 0.05, |_| vec![row(9.0)]));
         let [contact] = touch.contacts() else { panic!("{:?}", touch.contacts()) };
-        heights.into_iter().map(|y| contact.shifts(y).iter().sum()).collect()
+        heights.into_iter().map(|y| parting(contact, 9.0).shifts(y).iter().sum()).collect()
     }
 
     #[test]
@@ -722,8 +902,9 @@ mod tests {
             let arrow = Body { size: [0.5, 0.5], upright: false };
             touch.advance(&[Walker { feet, body: arrow, ..walker(0.0, 0.0, 0.0) }], 1.0 / 60.0, |_| vec![row(5.0)]);
             // Solo se abre a su altura.
-            assert!(touch.contacts().iter().all(|contact| contact.shifts(0.0)[0] < 1.0));
-            open.push(touch.contacts().iter().map(|contact| contact.shifts(23.0).iter().sum()).fold(0.0, f32::max));
+            let partings = partings(touch.contacts(), &row(5.0));
+            assert!(partings.iter().all(|parting| parting.shifts(0.0)[0] < 1.0));
+            open.push(partings.iter().map(|parting| parting.shifts(23.0).iter().sum()).fold(0.0, f32::max));
         }
         let most = open.iter().copied().fold(0.0, f32::max);
         assert!(open[..30].iter().all(|open| *open == 0.0) && most > 7.0 && most < 14.0, "{:?}", &open[28..40]);
