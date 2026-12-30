@@ -90,6 +90,7 @@ impl Hooks for Mod {
         let mut view = lock(&self.view);
         view.restyle(host);
         view.keep_models(host);
+        view.paint(host);
         if let Some(level) = view.tune(host) {
             *lock(&self.own) = level;
         }

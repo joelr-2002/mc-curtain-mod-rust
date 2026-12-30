@@ -6,7 +6,7 @@
 //! pieza.
 
 use crate::COLORS;
-use crate::cloth::Slab;
+use crate::cloth::{STRIPS, Slab};
 use crate::curtain::{Facing, Pos};
 use crate::png;
 use mod_api::{Compound, Tag};
@@ -33,6 +33,20 @@ const STEPS: u32 = 8;
 /// Lo que sobresale de la tela lo pintado, en píxeles.
 pub const PROUD: f32 = 0.03;
 
+/// Los puntos por píxel de tela que lleva la textura de una cara, a lo ancho y a lo alto: los que hacen falta
+/// para que los del dibujo salgan todos iguales en casi cualquier cortina.
+const FINE: [usize; 2] = [5, 10];
+
+/// Los píxeles que lleva de más a cada lado: las tiras de los bordes se meten un poco en la pieza vecina.
+const MARGIN: usize = 1;
+
+/// Lo que mide esa textura: la cara, con sus márgenes, y a su derecha una columna por cada canto de sus tiras.
+const FACE: usize = (16 + 2 * MARGIN) * FINE[0];
+pub const TILE: [usize; 2] = [FACE + 2 * STRIPS, 16 * FINE[1]];
+
+/// Lo que se deja sin usar en el borde de cada recorte, para no pisar el de al lado. En píxeles.
+const INSET: f32 = 0.02;
+
 /// Los colores de la tela, los de `tools/generar_recursos.py`, en el orden de [`COLORS`].
 const CLOTH: [[u8; 3]; 16] = [
     [232, 230, 222], [222, 120, 38], [184, 70, 170], [106, 174, 218], [238, 194, 60], [126, 188, 46], [234, 146, 170],
@@ -51,7 +65,7 @@ pub struct Design {
 
 /// El sitio de una pieza en el dibujo: la columna, desde la izquierda de quien lo mira de frente, y la fila,
 /// desde arriba. `size` son las que hay.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Cell {
     pub at: [i32; 2],
     pub size: [i32; 2],
@@ -230,7 +244,7 @@ pub struct Decal {
     /// El trozo de tela sobre el que va, y las esquinas respecto a su origen, en el orden del juego.
     pub patch: usize,
     pub corners: [[f32; 3]; 4],
-    /// El recorte de la tela blanca, en dieciseisavos.
+    /// El recorte de la tela blanca, o de la textura de [`Window::tile`], en píxeles de tela.
     pub uv: [f32; 4],
     pub color: u32,
     pub toward: Toward,
@@ -242,7 +256,7 @@ type Cut = ([f32; 2], usize);
 /// Lo que una pieza enseña de un dibujo.
 #[derive(Clone, Copy, Debug)]
 pub struct Window {
-    cell: Cell,
+    pub cell: Cell,
     /// Los puntos que hay en toda la cortina, a lo ancho y a lo alto, y lo que mide cada uno en píxeles.
     points: [usize; 2],
     size: [f32; 2],
@@ -324,6 +338,93 @@ impl Window {
         }
         decals
     }
+
+    /// La textura de una cara extendida, vista por delante o por detrás: `cloth`, la de la tela blanca, con todo lo
+    /// que lleva pintado, y transparente donde no lleva nada. Cuatro bytes por punto, de arriba abajo.
+    pub fn tile(&self, print: &Print, cloth: &[u8], front: bool) -> Vec<u8> {
+        let edge = (cloth.len() / 4).isqrt();
+        let texel = |at: f32| (at / 16.0 * edge as f32) as usize;
+        let point = |at: f32, n: usize| {
+            let point = at / self.size[n];
+            (point >= 0.0 && point < self.points[n] as f32).then_some(point as usize)
+        };
+        // Cada columna de la textura: la de la tela y la del dibujo.
+        let columns: Vec<_> = (0..TILE[0])
+            .map(|u| {
+                let (across, x) = match u.checked_sub(FACE) {
+                    None => {
+                        let across = (u as f32 + 0.5) / FINE[0] as f32 - MARGIN as f32;
+                        let across = across.clamp(INSET, 16.0 - INSET);
+                        (across, if front { 16.0 - across } else { across })
+                    }
+                    // Un canto lleva la columna más oscura de la tela, con lo que hay pintado justo a su lado.
+                    Some(n) => (0.5, (n / 2 * 2) as f32 + if n % 2 == 0 { INSET } else { 2.0 - INSET }),
+                };
+                (texel(across), point((16 * self.cell.at[0] + 16) as f32 - x, 0))
+            })
+            .collect();
+        let (mut tile, mut last) = (Vec::with_capacity(4 * TILE[0] * TILE[1]), None);
+        for v in 0..TILE[1] {
+            let down = (v as f32 + 0.5) / FINE[1] as f32;
+            let (line, row) = (texel(down) * edge, point((16 * self.cell.at[1]) as f32 + down - ABOVE, 1));
+            // Muchas filas son como la de antes.
+            if last.replace((line, row)) == Some((line, row)) {
+                tile.extend_from_within(tile.len() - 4 * TILE[0]..);
+                continue;
+            }
+            for (across, column) in &columns {
+                let color = column.zip(row).and_then(|(column, row)| print.at(column, row));
+                let white = &cloth[4 * (line + across)..];
+                let part = |n: usize, color: u32| (u32::from(white[n]) * (color >> (16 - 8 * n) & 0xFF) / 0xFF) as u8;
+                tile.extend(color.map_or([0; 4], |color| [part(0, color), part(1, color), part(2, color), u8::MAX]));
+            }
+        }
+        tile
+    }
+
+    /// Lo mismo que [`decals`](Self::decals) en la tela extendida, con la textura de [`tile`](Self::tile): en cada
+    /// trozo, una sola cara que abarca todo lo pintado, y otra en cada canto.
+    pub fn strips(&self, print: &Print, slabs: &[Slab]) -> Vec<Decal> {
+        const WHITE: u32 = 0xFF_FF_FF;
+        let both = |a: [f32; 2], b: [f32; 2]| [a[0].min(b[0]), a[1].max(b[1])];
+        let mut strips = Vec::new();
+        for slab in slabs {
+            let (columns, rows) = (self.columns(slab.x, Spread::Flat), self.rows(slab.y));
+            // Desde dónde y hasta dónde está pintada una columna.
+            let reach = |column: usize| {
+                let painted = rows.iter().filter(|(_, row)| print.at(column, *row).is_some());
+                painted.map(|(y, _)| *y).reduce(both)
+            };
+            let painted = columns.iter().filter_map(|(x, column)| Some((*x, reach(*column)?)));
+            let Some((x, y)) = painted.reduce(|a, b| (both(a.0, b.0), both(a.1, b.1))) else {
+                continue;
+            };
+            let face = slab.face(x, y, WHITE);
+            let [_, v0, _, v1] = face.uv;
+            let [left, right] = slab.sides(x);
+            let [u0, u1] = if slab.front { [16.0 - right, 16.0 - left] } else { [left, right] };
+            strips.push(Decal { uv: [u0 + INSET, v0 + INSET, u1 - INSET, v1 - INSET], ..face });
+            for (high, column) in [(false, columns.last()), (true, columns.first())] {
+                let y = column.and_then(|(_, column)| reach(*column));
+                if let (Some(end), Some(y)) = (slab.edges[usize::from(high)], y) {
+                    let edge = slab.edge(high, end, y, WHITE);
+                    // El centro de su columna.
+                    let u = (16 + MARGIN) as f32 + (slab.x[0] + f32::from(u8::from(high)) + 0.5) / FINE[0] as f32;
+                    let [_, v0, _, v1] = edge.uv;
+                    strips.push(Decal { uv: [u, v0 + INSET, u, v1 - INSET], ..edge });
+                }
+            }
+        }
+        strips
+    }
+}
+
+impl Decal {
+    /// Las esquinas de su recorte en la textura de [`Window::tile`], en puntos, en el orden de las de la cara.
+    pub fn points(&self) -> [[f32; 2]; 4] {
+        let [u0, v0, u1, v1] = self.uv;
+        [[u0, v0], [u0, v1], [u1, v1], [u1, v0]].map(|[u, v]| [(u + MARGIN as f32) * FINE[0] as f32, v * FINE[1] as f32])
+    }
 }
 
 impl Slab {
@@ -343,13 +444,17 @@ impl Slab {
         if y == self.y[0] && self.goes_on { y - PROUD } else { y }
     }
 
-    /// Cubre toda la tela, también lo que se mete bajo la de al lado. En las esquinas llega hasta lo pintado
-    /// del canto.
-    fn face(&self, [x0, x1]: [f32; 2], [y0, y1]: [f32; 2], color: u32) -> Decal {
-        let (y0, z) = (self.down(y0), self.paint());
+    /// Hasta dónde llega a los lados lo que va de `x0` a `x1`: cubre también la tela que se mete bajo la de al
+    /// lado, y en las esquinas llega hasta lo pintado del canto.
+    fn sides(&self, [x0, x1]: [f32; 2]) -> [f32; 2] {
         let corner = |n: usize| if self.edges[n].is_some() { PROUD } else { 0.0 };
         let left = if x0 == self.x[0] { self.wide[0] - corner(0) } else { x0 };
         let right = if x1 == self.x[1] { self.wide[1] + corner(1) } else { x1 };
+        [left, right]
+    }
+
+    fn face(&self, x: [f32; 2], [y0, y1]: [f32; 2], color: u32) -> Decal {
+        let (y0, z, [left, right]) = (self.down(y0), self.paint(), self.sides(x));
         let [u0, u1, v0, v1] = [left, right, 16.0 - y1, 16.0 - y0].map(|at| at.clamp(0.0, 16.0));
         let (corners, uv) = if self.front {
             ([[right, y1, z], [right, y0, z], [left, y0, z], [left, y1, z]], [16.0 - u1, v0, 16.0 - u0, v1])
@@ -516,6 +621,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Lo que hay pintado en un trozo en el punto (x, y), y en qué parte de su cara cae.
+    fn look<'a>(decals: &'a [Decal], slab: &Slab, toward: Toward, x: f32, y: f32) -> Option<(&'a Decal, [f32; 2])> {
+        decals.iter().filter(|decal| decal.patch == slab.patch && decal.toward == toward).find_map(|decal| {
+            let [a, b, c, _] = decal.corners.map(|corner| [0, 1, 2].map(|n| corner[n] + slab.origin[n]));
+            let (down, right) = ((a[1] - y) / (a[1] - b[1]), (x - b[0]) / (c[0] - b[0]));
+            let right = if toward == Toward::Viewer { right } else { 0.5 };
+            let inside = (0.0..1.0).contains(&down) && (0.0..1.0).contains(&right);
+            inside.then_some((decal, [right, down]))
+        })
+    }
+
+    #[test]
+    fn a_texture_shows_the_same_with_fewer_faces() {
+        let (board, left) = (mask(|x, y| (x + 2 * y) % 3 == 0), mask(|x, y| x == 0 && y < 30));
+        let print = Print::new(0, 0, &[(&board, 14), (&left, 11)]);
+        // Una tela con todos los puntos distintos.
+        let cloth: Vec<u8> = (0..=255).flat_map(|n: u8| [n, 255 - n, n ^ 0x55, 255]).collect();
+        let (mut faces, mut seen) = ([0, 0], 0);
+        for size in [[1, 1], [1, 2], [2, 2], [2, 3], [3, 3]] {
+            for (column, row) in (0..size[0]).flat_map(|x| (0..size[1]).map(move |y| (x, y))) {
+                let window = Window::new(Cell { at: [column, row], size });
+                for (front, fine) in [(true, false), (false, false), (true, true), (false, true)] {
+                    let slabs = Sheet { fine, ..sheet(front, row == 0, row == size[1] - 1) }.slabs();
+                    let (decals, strips) = (window.decals(&print, &slabs, Spread::Flat), window.strips(&print, &slabs));
+                    let tile = window.tile(&print, &cloth, front);
+                    assert_eq!(tile.len(), 4 * TILE[0] * TILE[1]);
+                    (faces[0], faces[1]) = (faces[0] + decals.len(), faces[1] + strips.len());
+                    for (x, y) in (0..40).flat_map(|x| (0..53).map(move |y| (x, y))) {
+                        // Los centros de los puntos de la textura.
+                        let (x, y) = (0.3 + 0.4 * x as f32, 0.25 + 0.3 * y as f32);
+                        let inside = |[from, to]: [f32; 2], at: f32| from <= at && at < to;
+                        let Some(slab) = slabs.iter().find(|slab| inside(slab.x, x) && inside(slab.y, y)) else {
+                            continue;
+                        };
+                        for toward in [Toward::Viewer, Toward::Low, Toward::High] {
+                            // La tela que hay ahí. Los cantos llevan su columna más oscura.
+                            let u = if toward != Toward::Viewer { 0.0 } else if front { 16.0 - x } else { x };
+                            let wanted = look(&decals, slab, toward, x, y).map(|(decal, _)| {
+                                let n = 4 * ((16.0 - y) as usize * 16 + u as usize);
+                                let part = |k: usize| u32::from(cloth[n + k]) * (decal.color >> (16 - 8 * k) & 0xFF) / 0xFF;
+                                [part(0), part(1), part(2), 255]
+                            });
+                            let found = look(&strips, slab, toward, x, y).map(|(strip, [right, down])| {
+                                assert_eq!(strip.color, 0xFF_FF_FF);
+                                let [a, b, c, _] = strip.points();
+                                let (u, v) = (b[0] + (c[0] - b[0]) * right, a[1] + (b[1] - a[1]) * down);
+                                let n = 4 * (v as usize * TILE[0] + u as usize);
+                                [0, 1, 2, 3].map(|k| u32::from(tile[n + k]))
+                            });
+                            let found = found.filter(|found| found[3] > 0);
+                            assert_eq!(found, wanted, "{size:?} {column},{row} {front} {toward:?}: {x}, {y}");
+                            seen += usize::from(wanted.is_some());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(faces[1] * 7 < faces[0] && seen > 50_000, "{faces:?} {seen}");
     }
 
     #[test]

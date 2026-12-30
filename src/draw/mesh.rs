@@ -4,7 +4,7 @@
 //! La malla la hace el juego en otro hilo, y ahí el mod no puede preguntarle por los patrones ni por lo que es
 //! cada estado: lo apunta antes [`View::note`], cuando llegan los datos de una pieza.
 
-use super::{View, multiply};
+use super::{Paint, View, multiply};
 use crate::curtain::{Curtain, Facing, Hang, Pos};
 use crate::design::Toward;
 use crate::lock;
@@ -165,8 +165,8 @@ impl View {
                 if !front && piece.hang == Hang::Wall && light == [0; 2] {
                     continue;
                 }
-                painting.each(&shape, (piece.facing, front), &mut |sprite, corners, decal| {
-                    let Some(positions) = clip(corners, by) else {
+                painting.each(&shape, (piece.facing, front), None, &mut |paint, corners, decal| {
+                    let (Paint::Sprite(sprite), Some(positions)) = (paint, clip(corners, by)) else {
                         return;
                     };
                     let [u0, v0, u1, v1] = decal.uv.map(|n| (n / 16.0).clamp(0.0, 1.0));

@@ -2,6 +2,7 @@
 //! fotograma, y no el mod por su cuenta, porque así también da sombra con los shaders. Cómo queda lo
 //! decide `motion.rs`.
 
+mod atlas;
 mod mesh;
 
 pub use mesh::Still;
@@ -23,6 +24,7 @@ use mod_api::{
     KeptModelError, LevelRef, LevelSide, LightLayer, ModelPart, ModelPolygon, ModelVertex, PackType, PartOverride,
     PartPose, StateCollision, StatefulBlockEntityEvent,
 };
+use atlas::{Atlas, Side, Tile};
 use mesh::{Meshes, Style};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -35,6 +37,9 @@ const SEEK: f64 = 3.0;
 
 /// Cada cuánto se mira si el juego va bien, en ticks.
 const SECOND: u32 = 20;
+
+/// Por cuántas piezas lisas cuenta una con el dibujo puesto punto a punto, que tarda más.
+const DOTTED: usize = 3;
 
 /// A partir de cuántas veces más alto que ancho va alguien de pie.
 const UPRIGHT: f32 = 2.4;
@@ -120,8 +125,9 @@ pub struct View {
     paintings: HashMap<Pos, Painting>,
     prints: HashMap<Recipe, Arc<Print>>,
     masks: HashMap<String, Option<Mask>>,
-    /// Los que están en la malla del terreno.
+    /// Los que están en la malla del terreno, y las imágenes de los que se mueven.
     meshes: Meshes,
+    atlas: Atlas,
 }
 
 /// De qué sale un dibujo pintado: el color de la cortina, el de la base y las capas.
@@ -136,36 +142,51 @@ struct Painting {
     print: Arc<Print>,
     /// Lo que se ve de él en la tela extendida y en la recogida, en el extremo izquierdo o en el derecho.
     decals: HashMap<(Option<bool>, usize), Vec<Decal>>,
+    /// Las caras en las que se pega su imagen en la tela extendida.
+    strips: HashMap<usize, Vec<Decal>>,
+}
+
+/// De dónde sale lo que se pinta en una cara: de una textura del juego o de la imagen de un dibujo.
+#[derive(Clone, Copy)]
+enum Paint<'a> {
+    Sprite(&'a str),
+    Tile(Tile),
 }
 
 impl Painting {
-    /// Recorre lo que se ve en una cara de la pieza: la textura, las esquinas, en bloques desde la de su bloque,
-    /// y lo demás.
+    /// Recorre lo que se ve en una cara de la pieza: de dónde sale, las esquinas, en bloques desde la de su bloque,
+    /// y lo demás. `tile` es la imagen de la tela extendida, si la hay.
     fn each(
         &mut self,
         shape: &Shape,
         (facing, front): (Facing, bool),
-        put: &mut dyn FnMut(&str, [[f32; 3]; 4], &Decal),
+        tile: Option<Tile>,
+        put: &mut dyn FnMut(Paint, [[f32; 3]; 4], &Decal),
     ) {
-        let Self { window, print, decals, .. } = self;
+        let Self { window, print, decals, strips, .. } = self;
         let (angle, at) = cloth::turn(facing);
         let whole = Pose { part: 0, at, turn: [0.0, angle, 0.0], scale: [1.0; 3] }.matrix();
         let sheet = shape.sheet(front);
         let hem = if sheet.hem { "_hem" } else { "" };
-        let mut stick = |sprite: &str, decals: &[Decal], places: &[Matrix]| {
+        let mut stick = |paint: Paint, decals: &[Decal], places: &[Matrix]| {
             for decal in decals {
                 let place = |corner| cloth::apply(&places[decal.patch], corner).map(|n| n / 16.0);
-                put(sprite, decal.corners.map(place), decal);
+                put(paint, decal.corners.map(place), decal);
             }
         };
         if shape.open() < 1.0 {
             let mut poses = Vec::new();
             sheet.poses(shape, &mut poses);
             let places: Vec<Matrix> = sheet.places(&poses).into_iter().map(|place| cloth::join(whole, place)).collect();
-            let seen = decals
-                .entry((None, sheet.index()))
-                .or_insert_with(|| window.decals(print, &sheet.slabs(), Spread::Flat));
-            stick(&format!("cortinas:block/white_curtain{hem}"), seen, &places);
+            if let Some(tile) = tile {
+                let seen = strips.entry(sheet.index()).or_insert_with(|| window.strips(print, &sheet.slabs()));
+                stick(Paint::Tile(tile), seen, &places);
+            } else {
+                let seen = decals
+                    .entry((None, sheet.index()))
+                    .or_insert_with(|| window.decals(print, &sheet.slabs(), Spread::Flat));
+                stick(Paint::Sprite(&format!("cortinas:block/white_curtain{hem}")), seen, &places);
+            }
         }
         for (fold, pose) in shape.folds(front) {
             let left = pose.at[0] > 0.0;
@@ -173,7 +194,7 @@ impl Painting {
                 window.decals(print, &fold.slabs(), Spread::Gathered { left, width: fold.width() })
             });
             let place = cloth::join(whole, pose.matrix());
-            stick(&format!("cortinas:block/white_curtain_gathered{hem}"), seen, &[place]);
+            stick(Paint::Sprite(&format!("cortinas:block/white_curtain_gathered{hem}")), seen, &[place]);
         }
     }
 }
@@ -228,7 +249,8 @@ impl View {
                 print
             }
         };
-        Some(Painting { data: data.clone(), color, window: Window::new(cell), print, decals: HashMap::new() })
+        let (window, decals, strips) = (Window::new(cell), HashMap::new(), HashMap::new());
+        Some(Painting { data: data.clone(), color, window, print, decals, strips })
     }
 
     /// Han llegado los datos de la pieza de `pos`: si lleva un dibujo, deja a mano lo que hace falta para
@@ -262,6 +284,7 @@ impl View {
             self.painted.clear();
             self.paintings.clear();
             self.prints.clear();
+            self.atlas.clear();
             // Todas a la vez, que la malla del terreno se está haciendo de nuevo y también las usa.
             for (file, found) in &mut self.masks {
                 *found = mask(host, file);
@@ -286,6 +309,11 @@ impl View {
             Ok(models) => self.models = models,
             Err(error) => eprintln!("cortinas: no se puede dibujar la tela: {error:?}"),
         }
+    }
+
+    /// Hace las imágenes de los dibujos que han hecho falta.
+    pub fn paint(&mut self, host: &mut dyn ClientHost) {
+        self.atlas.paint(host);
     }
 
     /// Una vez por segundo, elige cuánto se mueve la tela.
@@ -319,7 +347,9 @@ impl View {
     /// Olvida el nivel que se veía.
     pub fn leave(&mut self) {
         let (models, tuner) = (std::mem::take(&mut self.models), std::mem::take(&mut self.tuner));
-        *self = Self { models, tuner, level: self.level, ..Self::default() };
+        let mut atlas = std::mem::take(&mut self.atlas);
+        atlas.clear();
+        *self = Self { models, tuner, atlas, level: self.level, ..Self::default() };
     }
 
     fn piece(&mut self, host: &dyn Host, state: BlockState) -> Option<(Curtain, usize)> {
@@ -716,7 +746,9 @@ impl BlockEntityPart for ClothPart {
         // de una que cuelga en medio no se la da su bloque, que está a oscuras.
         let is_calm = view.level == Level::Minimal && !piece.open && shape.open() <= 0.0 && shape.is_still();
         let kept = piece.hang == Hang::Wall && if loose { is_calm } else { view.meshes.refuses(pos) };
-        view.loose += usize::from(loose && !kept);
+        if loose && !kept {
+            view.loose += if is_painted && (view.style.shaders || shape.open() > 0.0) { DOTTED } else { 1 };
+        }
         // Se dibujan solo las caras que dan a la cámara.
         let depth = cloth::along(piece.facing, glance.camera)[1] - cloth::corner(piece.facing, pos)[1];
         let front = depth < f64::from(cloth::axis(piece.hang));
@@ -750,12 +782,23 @@ impl BlockEntityPart for ClothPart {
             let light = view.light(&level, pos, piece, front, shape.open() > 0.0, glance.time);
             event.draw.set_light(light);
             if let Some(painting) = view.paintings.get_mut(&pos).filter(|_| is_painted) {
-                painting.each(&shape, (piece.facing, front), &mut |sprite, corners, decal| {
+                // Lo que se deja puesto no puede depender de una imagen que luego sea la de otra.
+                let tile = (!kept && !shaders && shape.open() < 1.0).then(|| {
+                    let side = Side { front, hem: shape.sheet(front).hem, gain: atlas::gain(piece.facing, shades[0]) };
+                    view.atlas.find(&painting.print, &painting.window, side, glance.time)
+                });
+                painting.each(&shape, (piece.facing, front), tile.flatten(), &mut |paint, corners, decal| {
                     // Lo que no se ve no se pone.
-                    if eye.is_none_or(|eye| faces(corners, eye)) {
-                        let shade = shades[usize::from(decal.toward != Toward::Viewer)];
-                        event.draw.quad(sprite, corners, decal.uv, multiply(decal.color, shade));
+                    if eye.is_some_and(|eye| !faces(corners, eye)) {
+                        return;
                     }
+                    let tint = multiply(decal.color, shades[usize::from(decal.toward != Toward::Viewer)]);
+                    match paint {
+                        Paint::Sprite(sprite) => event.draw.quad(sprite, corners, decal.uv, tint),
+                        Paint::Tile(tile) => {
+                            event.draw.textured_quad(tile.page, corners, tile.uv(decal), tile.tint(corners, tint))
+                        }
+                    };
                 });
             }
             if !loose {
