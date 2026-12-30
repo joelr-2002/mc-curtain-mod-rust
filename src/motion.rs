@@ -391,7 +391,7 @@ impl Shape {
             for (level, y) in levels.iter().enumerate() {
                 for contact in &near {
                     let split = (contact.split() - corner[0]) as f32;
-                    let at = shape.across(split, level, split);
+                    let at = shape.point(split, level);
                     let gap = Gap::new(at, shifts(contact, *y), [at - low, high - at], contact.reach());
                     shape.parts[level].push((split, gap));
                 }
@@ -478,11 +478,18 @@ impl Shape {
         let scale = 1.0 + self.open * (fold / (8.0 * width) - 1.0);
         end + scale * (x - end)
     }
+
+    /// Dónde queda el punto de la tela que en reposo está en `x`.
+    fn point(&self, x: f32, level: usize) -> f32 {
+        self.parts[level].iter().fold(self.slid(x, x), |at, (split, gap)| gap.part(at, x > *split))
+    }
 }
 
 impl Drape for Shape {
-    fn across(&self, x: f32, level: usize, middle: f32) -> f32 {
-        self.parts[level].iter().fold(self.slid(x, middle), |x, (split, gap)| gap.part(x, middle > *split))
+    fn across(&self, strip: usize, level: usize) -> [f32; 2] {
+        let middle = 2.0 * strip as f32 + 1.0;
+        let edges = [middle - 1.0, middle + 1.0].map(|x| self.slid(x, middle));
+        self.parts[level].iter().fold(edges, |edges, (split, gap)| gap.strip(edges, split - middle))
     }
 
     fn depths(&self, level: usize) -> [f32; EDGES] {
@@ -568,18 +575,15 @@ mod tests {
             for (pos, shape) in shapes.iter().filter(|(pos, _)| pos[1] == row) {
                 let start = cloth::corner(self.facing, *pos)[0];
                 let levels = shape.sheet(true).levels();
-                let at = |x: f32, middle: f32| {
-                    let n = levels.iter().position(|level| *level <= y).unwrap();
-                    let part = if n == 0 { 0.0 } else { (levels[n - 1] - y) / (levels[n - 1] - levels[n]) };
-                    let [low, high] = [n, n.saturating_sub(1)].map(|n| shape.across(x, n, middle));
-                    start + f64::from(high + (low - high) * if n == 0 { 1.0 } else { part })
-                };
-                for n in 0..STRIPS {
-                    let x = 2.0 * n as f32;
-                    strips.push((at(x, x + 1.0), at(x + 2.0, x + 1.0)));
+                let n = levels.iter().position(|level| *level <= y).unwrap();
+                let part = if n == 0 { 1.0 } else { (levels[n - 1] - y) / (levels[n - 1] - levels[n]) };
+                for strip in 0..STRIPS {
+                    let [low, high] = [n, n.saturating_sub(1)].map(|n| shape.across(strip, n));
+                    let [from, to] = [0, 1].map(|side| start + f64::from(high[side] + (low[side] - high[side]) * part));
+                    strips.push((from, to));
                 }
             }
-            strips.sort_by(|a, b| a.0.total_cmp(&b.0));
+            strips.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
             strips
         }
     }
@@ -680,10 +684,23 @@ mod tests {
         for (hang, axis) in [(Hang::Wall, 0.85), (Hang::Center, 0.5)] {
             let mut scene = Scene::new([2, 2], Facing::North, hang);
             scene.outside = true;
-            let walks = [None, None, None, Some((0.95, -0.3)), Some((1.2, 0.0)), Some((0.6, 0.2)), Some((1.8, 0.5))];
+            // Desde dónde y hasta dónde anda, a lo largo de la cortina, antes de pararse.
+            let walks = [
+                None,
+                None,
+                None,
+                Some((0.95, 0.95, -0.3)),
+                Some((1.2, 1.2, 0.0)),
+                Some((0.6, 0.6, 0.2)),
+                Some((1.8, 1.8, 0.5)),
+                Some((0.4, 1.23, 0.1)),
+                Some((1.9, 0.72, -0.2)),
+                Some((0.3, 1.02, 0.4)),
+            ];
             for (n, at) in walks.into_iter().enumerate() {
-                let walkers = at.map(|(x, z)| walker(x, axis + z));
-                let shapes = (0..50).map(|k| scene.frame(97.0 * n as f64 + f64::from(k), walkers.as_slice())).last().unwrap();
+                let walkers = |k: i32| at.map(|(from, to, z)| walker(from + (to - from) * f64::from(k.min(25)) / 25.0, axis + z));
+                let frames = (0..50).map(|k| scene.frame(97.0 * n as f64 + f64::from(k), walkers(k).as_slice()));
+                let shapes = frames.last().unwrap();
                 // El borde entre las dos tiras que se separan.
                 let split = scene.stage.touch.contacts().first().map(|contact| 2.0 * (contact.split() as f32 / 2.0).round());
                 assert_eq!(shapes.values().any(|shape| shape.fine), at.is_some());
@@ -829,6 +846,64 @@ mod tests {
     }
 
     #[test]
+    fn it_opens_once_for_who_walks_along_it() {
+        for (size, facing, hang, beside, rate) in [
+            ([3, 2], Facing::North, Hang::Center, 0.2, 240),
+            ([5, 3], Facing::South, Hang::Center, 0.0, 240),
+            ([4, 2], Facing::North, Hang::Wall, -0.3, 240),
+            ([5, 1], Facing::North, Hang::Center, -0.1, 20),
+            ([5, 2], Facing::South, Hang::Wall, 0.2, 60),
+            ([2, 4], Facing::South, Hang::Wall, 0.1, 144),
+        ] {
+            let mut scene = Scene::new(size, facing, hang);
+            let axis = f64::from(cloth::axis(hang)) / 16.0;
+            let z = beside + if facing == Facing::North { axis } else { 1.0 - axis };
+            let far = f64::from(facing.turned(1).normal()[0] * (size[0] - 1));
+            let (low, high) = (far.min(0.0) - 0.8, far.max(0.0) + 1.8);
+            let heights: Vec<(i32, f32)> = (0..size[1]).flat_map(|row| [0.0, 5.0, 8.0, 13.0].map(|y| (row, y))).collect();
+            let rest = scene.frame(0.0, &[]);
+            let still: Vec<Vec<(f64, f64)>> = heights.iter().map(|(row, y)| scene.strips(&rest, *row, *y)).collect();
+            let (mut before, mut wide) = (still.clone(), 0);
+            for n in 1.. {
+                let time = f64::from(n) / f64::from(rate);
+                let walker = walker(low + 4.3 * time, z);
+                if walker.feet[0] > high {
+                    break;
+                }
+                let shapes = scene.frame(20.0 * time, &[walker]);
+                let middle = cloth::along(facing, walker.feet)[0];
+                for ((row, y), (before, still)) in heights.iter().zip(before.iter_mut().zip(&still)) {
+                    let strips = scene.strips(&shapes, *row, *y);
+                    let seen = format!("{size:?} {facing:?} a {time}, {row} {y}, {middle}: {strips:?}");
+                    // Van una tras otra, los extremos no se sueltan y no hay más que un hueco.
+                    let gaps = || strips.windows(2).map(|pair| pair[1].0 - pair[0].1);
+                    assert!(gaps().all(|gap| gap > -0.01) && gaps().filter(|gap| *gap > 0.01).count() <= 1, "{seen}");
+                    assert!(strips.iter().all(|strip| strip.1 >= strip.0 - 0.001), "{seen}");
+                    let (first, last) = (still[0].0, still[still.len() - 1].1);
+                    assert!(near(strips[0].0, first) && near(strips[strips.len() - 1].1, last), "{seen}");
+                    // Con tela de sobra a los dos lados, no hay ninguna donde está el cuerpo.
+                    if (first + 24.0..last - 24.0).contains(&middle) && f64::from(*y) + 16.0 * f64::from(*row) < 24.0 {
+                        assert!(strips.iter().all(|strip| strip.1 < middle - 6.5 || strip.0 > middle + 6.5), "{seen}");
+                        wide += 1;
+                    }
+                    // Y nada salta de un fotograma a otro, salvo las que cambian de lado, que casi no
+                    // tienen ancho: el que les da tiempo a recuperar.
+                    for (old, new) in before.iter().zip(&strips) {
+                        let moved = (new.0 - old.0).abs().max((new.1 - old.1).abs());
+                        let thin = (old.1 - old.0).max(new.1 - new.0) < 2.0 * 16.0 * 4.3 / f64::from(rate);
+                        assert!(moved < 300.0 / f64::from(rate) || thin, "{seen}\n{old:?} {new:?}");
+                    }
+                    *before = strips;
+                }
+            }
+            assert!(wide > 0 || size[0] <= 3, "{size:?}");
+            // Al rato, como si nada.
+            (0..400).for_each(|time| drop(scene.frame(200.0 + f64::from(time), &[])));
+            assert!(scene.frame(601.0, &[]).values().all(Shape::is_still), "{size:?}");
+        }
+    }
+
+    #[test]
     fn animals_part_it_without_tearing_it() {
         // Una gallina, un caballo con su jinete y un devastador.
         let person = Body { size: [0.6, 1.8], upright: true };
@@ -893,9 +968,9 @@ mod tests {
                 if let Some(under) = shapes.get(&Edge::Down.step(facing, *pos)) {
                     let (above, below) = (shape.depths(bottom(shape)), under.depths(0));
                     assert!(above.iter().zip(below).all(|(a, b)| (a - b).abs() < 0.01), "{above:?} {below:?}");
-                    for middle in (0..STRIPS).map(|n| 2.0 * n as f32 + 1.0) {
-                        let [a, b] = [shape.across(middle, bottom(shape), middle), under.across(middle, 0, middle)];
-                        assert!((a - b).abs() < 0.04, "{a} {b}");
+                    for strip in 0..STRIPS {
+                        let [a, b] = [shape.across(strip, bottom(shape)), under.across(strip, 0)];
+                        assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.04), "{a:?} {b:?}");
                     }
                 }
                 if let Some(left) = shapes.get(&Edge::Left.step(facing, *pos)) {

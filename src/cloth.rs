@@ -259,10 +259,14 @@ impl Sheet {
         }
     }
 
-    /// Lo que va por encima de la barra: aparte, porque no se balancea. Por detrás de una de pared
-    /// ya lo tapan las tiras.
-    fn has_header(self) -> bool {
-        self.bar && (self.front || self.hang == Hang::Center)
+    /// En cuántos trozos va lo que hay por encima de la barra: aparte, porque no se balancea. Si la aparta
+    /// alguien, uno por tira. Por detrás de una de pared ya lo tapan las tiras.
+    fn headers(self) -> usize {
+        match self.bar && (self.front || self.hang == Hang::Center) {
+            true if self.fine => STRIPS,
+            true => 2,
+            false => 0,
+        }
     }
 
     /// La cara de una tira que da a la cámara, a lo hondo.
@@ -275,16 +279,14 @@ impl Sheet {
         }
     }
 
-    /// Sus trozos: las tiras de x = 0 a x = 16, primero las de más arriba, y luego las dos mitades
-    /// de lo que va sobre la barra.
+    /// Sus trozos: las tiras de x = 0 a x = 16, primero las de más arriba, y luego lo que va sobre la
+    /// barra.
     pub fn patches(self) -> Vec<Patch> {
         let mut patches = Vec::new();
         for span in self.levels().windows(2) {
             patches.extend((0..STRIPS).map(|strip| self.strip(strip, span[0], span[1])));
         }
-        if self.has_header() {
-            patches.extend([0.0, 8.0].map(|x| self.header(x)));
-        }
+        patches.extend((0..self.headers()).map(|n| self.header(n)));
         patches
     }
 
@@ -422,17 +424,21 @@ impl Sheet {
         patch.add(&[side], [x[0], y[0], z], [x[1], y[1], z], None);
     }
 
-    /// Media pieza de lo que hay entre la barra y el techo, desde `x`.
-    fn header(self, x: f32) -> Patch {
-        let mut patch = Patch::new([x + 4.0, 0.0, 0.0], false);
+    /// El trozo `n` de lo que hay entre la barra y el techo.
+    fn header(self, n: usize) -> Patch {
+        let wide = 16.0 / self.headers() as f32;
+        let x = [wide * n as f32, wide * (n + 1) as f32];
+        let mut patch = Patch::new([(x[0] + x[1]) / 2.0, 0.0, 0.0], false);
         let z = if self.hang == Hang::Wall { 15.0 } else { 8.5 };
-        let (a, b) = ([x, 13.0, z], [x + 8.0, 16.0, z]);
+        let (a, b) = ([x[0], 13.0, z], [x[1], 16.0, z]);
         if self.front {
             patch.add(&[North], a, b, Some(SHADE));
         } else {
             patch.add(&[South], a, b, None);
         }
-        self.add_inner(&mut patch, [x, x + 8.0], [13.0, 16.0]);
+        // Dentro de la pieza, la hoja de detrás se mete bajo las de al lado.
+        let tuck = |x: f32, by: f32| if self.fine && x > 0.0 && x < 16.0 { x + by } else { x };
+        self.add_inner(&mut patch, [tuck(x[0], -TUCK), tuck(x[1], TUCK)], [13.0, 16.0]);
         patch.lap();
         patch
     }
@@ -449,17 +455,15 @@ impl Sheet {
         let mut part = 1;
         for (level, span) in levels.windows(2).enumerate() {
             for strip in 0..STRIPS {
-                let x = 2.0 * strip as f32;
-                let across = |level| [x, x + 2.0].map(|edge| cloth.across(edge, level, x + 1.0));
-                let (top, bottom) = (across(level), across(level + 1));
+                let (top, bottom) = (cloth.across(strip, level), cloth.across(strip, level + 1));
                 let deep = |level: usize| [depths[level][strip], depths[level][strip + 1]];
                 let (up, down) = (deep(level), deep(level + 1));
                 let plane = axis + thin * (self.plane(strip) - axis);
                 let from = [(top[0] + top[1]) / 2.0, span[0], plane + (up[0] + up[1]) / 2.0];
                 let to = [(bottom[0] + bottom[1]) / 2.0, span[1], plane + (down[0] + down[1]) / 2.0];
                 // Una tira tiene el mismo ancho arriba que abajo: el mayor, para que no quede una
-                // rendija entre dos vecinas.
-                let wide = (top[1] - top[0]).max(bottom[1] - bottom[0]);
+                // rendija entre dos vecinas. Aunque no le quede ninguno, tiene que poder girar.
+                let wide = (top[1] - top[0]).max(bottom[1] - bottom[0]).max(0.02);
                 // Apretada no se gira más que extendida, que si no asoma de canto.
                 let deep = (up[1] - up[0] + down[1] - down[0]) / 2.0 * (wide / 2.0).min(1.0);
                 let width = [wide, deep];
@@ -473,13 +477,13 @@ impl Sheet {
                 }
             }
         }
-        if self.has_header() {
-            for x in [0.0, 8.0] {
-                let [a, b] = [x, x + 8.0].map(|edge| cloth.across(edge, 0, x + 4.0));
-                let scale = [(b - a) / 8.0, 1.0, 1.0];
-                out.push(Pose { part, at: [(a + b) / 2.0, 0.0, 0.0], turn: [0.0; 3], scale });
-                part += 1;
-            }
+        for n in 0..self.headers() {
+            // Va de la primera a la última de las tiras que tiene debajo.
+            let strips = STRIPS / self.headers();
+            let (a, b) = (cloth.across(strips * n, 0)[0], cloth.across(strips * (n + 1) - 1, 0)[1]);
+            let scale = [((b - a) / (2 * strips) as f32).max(0.01), 1.0, 1.0];
+            out.push(Pose { part, at: [(a + b) / 2.0, 0.0, 0.0], turn: [0.0; 3], scale });
+            part += 1;
         }
     }
 }
@@ -487,9 +491,8 @@ impl Sheet {
 /// Cómo cae la tela de una pieza en un instante. `level` es el número de una de las alturas de
 /// [`Sheet::levels`].
 pub trait Drape {
-    /// Dónde queda, a lo ancho, el punto que en reposo está en `x`. `middle` es el centro del trozo
-    /// al que pertenece, que va entero hacia un lado o hacia el otro.
-    fn across(&self, x: f32, level: usize, middle: f32) -> f32;
+    /// Dónde quedan, a lo ancho, los dos bordes de una tira.
+    fn across(&self, strip: usize, level: usize) -> [f32; 2];
     /// Lo que se apartan hacia atrás los bordes de las tiras.
     fn depths(&self, level: usize) -> [f32; EDGES];
     /// Lo que queda de su grosor.
@@ -713,8 +716,8 @@ pub mod tests {
     }
     struct Drawn<'a>(&'a Test, Sheet);
     impl Drape for Drawn<'_> {
-        fn across(&self, x: f32, level: usize, _: f32) -> f32 {
-            self.0.x(x, self.1.levels()[level])
+        fn across(&self, strip: usize, level: usize) -> [f32; 2] {
+            [strip, strip + 1].map(|n| self.0.x(2.0 * n as f32, self.1.levels()[level]))
         }
         fn depths(&self, level: usize) -> [f32; EDGES] {
             std::array::from_fn(|n| self.0.z(2.0 * n as f32, self.1.levels()[level]))
