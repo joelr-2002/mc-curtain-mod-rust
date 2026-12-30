@@ -54,6 +54,53 @@ pub struct Pose {
     pub scale: [f32; 3],
 }
 
+/// Una matriz que lleva puntos de un sitio a otro.
+pub type Matrix = [[f32; 4]; 3];
+
+impl Pose {
+    /// La matriz con la que el juego coloca una parte.
+    pub fn matrix(self) -> Matrix {
+        let ([ax, ay, az], [sx, sy, sz]) = (self.turn, self.scale);
+        let ((s1, c1), (s2, c2), (s3, c3)) = (ax.sin_cos(), ay.sin_cos(), az.sin_cos());
+        let turn = [
+            [c3 * c2, c3 * s2 * s1 - s3 * c1, c3 * s2 * c1 + s3 * s1],
+            [s3 * c2, s3 * s2 * s1 + c3 * c1, s3 * s2 * c1 - c3 * s1],
+            [-s2, c2 * s1, c2 * c1],
+        ];
+        [0, 1, 2].map(|n| [turn[n][0] * sx, turn[n][1] * sy, turn[n][2] * sz, self.at[n]])
+    }
+}
+
+pub fn apply(m: &Matrix, v: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|n| m[n][0] * v[0] + m[n][1] * v[1] + m[n][2] * v[2] + m[n][3])
+}
+
+/// Primero `inner` y después `outer`.
+pub fn join(outer: Matrix, inner: Matrix) -> Matrix {
+    let column = |k: usize| [0, 1, 2].map(|n| (0..3).map(|i| outer[n][i] * inner[i][k]).sum::<f32>());
+    let ([a, b, c], end) = ([0, 1, 2].map(column), apply(&outer, inner.map(|row| row[3])));
+    [0, 1, 2].map(|n| [a[n], b[n], c[n], end[n]])
+}
+
+/// Un trozo de tela en el que se ve un dibujo: un rectángulo de frente y, si sobresale, sus cantos.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slab {
+    /// El trozo del modelo al que pertenece, y su origen.
+    pub patch: usize,
+    pub origin: [f32; 3],
+    /// Lo que ocupa en la pieza en reposo, y a qué hondura queda.
+    pub x: [f32; 2],
+    pub y: [f32; 2],
+    pub z: f32,
+    /// Hasta dónde llega la tela a los lados, que se mete un poco bajo la de al lado, y si sigue por debajo.
+    pub wide: [f32; 2],
+    pub goes_on: bool,
+    /// Hasta dónde llega a lo hondo el canto de `x[0]` y el de `x[1]`.
+    pub edges: [Option<f32>; 2],
+    /// Si se ve por delante.
+    pub front: bool,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
     North,
@@ -241,6 +288,63 @@ impl Sheet {
         patches
     }
 
+    /// Dónde se ve un dibujo: en las tiras, sin lo que se meten debajo de las de al lado, y en los cantos de
+    /// las que sobresalen.
+    pub fn slabs(self) -> Vec<Slab> {
+        let mut slabs = Vec::new();
+        for span in self.levels().windows(2) {
+            for strip in 0..STRIPS {
+                let (x, z) = (2.0 * strip as f32, self.depth(strip));
+                let next = self.plane(strip + 1);
+                let edge = (if self.front { next > z } else { next < z }).then_some(next);
+                slabs.push(Slab {
+                    patch: slabs.len(),
+                    origin: [x + 1.0, span[0], self.plane(strip)],
+                    x: [x, x + 2.0],
+                    y: [
+                        if self.hem && span[1] == 0.0 { 1.0 } else { span[1] },
+                        if self.bar && span[0] == ROD { 13.0 } else { span[0] },
+                    ],
+                    z,
+                    wide: self.wide(strip),
+                    goes_on: !(self.hem && span[1] == 0.0),
+                    edges: [edge; 2],
+                    front: self.front,
+                });
+            }
+        }
+        slabs
+    }
+
+    /// Lo que lleva los puntos de cada tira a la pieza, con las poses de [`poses`](Self::poses).
+    pub fn places(self, poses: &[Pose]) -> Vec<Matrix> {
+        let strips = STRIPS * (self.levels().len() - 1);
+        if self.fine {
+            poses.chunks_exact(2).take(strips).map(|pair| join(pair[0].matrix(), pair[1].matrix())).collect()
+        } else {
+            poses.iter().take(strips).map(|pose| pose.matrix()).collect()
+        }
+    }
+
+    /// Si una tira es de las que asoman más hacia la cámara: esas llevan cantos y las otras se meten debajo.
+    fn near(self, strip: usize) -> bool {
+        (strip % 2 == 0) == self.front
+    }
+
+    /// Hasta dónde llega una tira a los lados. En los bordes del bloque, siempre un poco más allá.
+    fn wide(self, strip: usize) -> [f32; 2] {
+        let x = 2.0 * strip as f32;
+        let tuck = if self.near(strip) { 0.0 } else { TUCK };
+        let tuck = |border: bool| if border { tuck.max(0.1) } else { tuck };
+        [x - tuck(strip == 0), x + 2.0 + tuck(strip == STRIPS - 1)]
+    }
+
+    /// A qué hondura se ve una tira. En el forro, que es liso, las que se meten debajo se apartan un poco.
+    fn depth(self, strip: usize) -> f32 {
+        let lining = !self.front && self.hang == Hang::Wall;
+        self.plane(strip) - if lining && !self.near(strip) { UNDER } else { 0.0 }
+    }
+
     /// El trozo de una tira que cuelga desde la altura `from` hasta la altura `to`.
     fn strip(self, strip: usize, from: f32, to: f32) -> Patch {
         let axis = axis(self.hang);
@@ -252,10 +356,7 @@ impl Sheet {
         let bottom = if ends { 1.0 } else { to };
 
         let mut patch = Patch::new([x + 1.0, from, plane], self.fine);
-        // Cuáles asoman más hacia la cámara: esas llevan cantos y las otras se meten debajo.
-        let near = ahead == self.front;
-        let tuck = if near { 0.0 } else { TUCK };
-        let wide = [x - if first { tuck.max(0.1) } else { tuck }, x + 2.0 + if last { tuck.max(0.1) } else { tuck }];
+        let (near, wide) = (self.near(strip), self.wide(strip));
 
         if self.front {
             // Los cantos se meten bastante detrás de las de al lado, que pueden quedar más hondas.
@@ -281,8 +382,7 @@ impl Sheet {
         } else if self.hang == Hang::Wall {
             // El forro, que llega a los bordes del bloque.
             let top = if hangs { 16.0 } else { top };
-            let back = 16.0 - if near { 0.0 } else { UNDER };
-            patch.add(&[South], [wide[0], to, 15.0], [wide[1], top, back], None);
+            patch.add(&[South], [wide[0], to, 15.0], [wide[1], top, self.depth(strip)], None);
             if to > 0.0 || !self.hem {
                 patch.lap();
             }
@@ -524,6 +624,22 @@ impl Fold {
         patch
     }
 
+    /// Dónde se ve un dibujo: un trozo por cada píxel de ancho.
+    pub fn slabs(self) -> Vec<Slab> {
+        let axis = axis(self.hang);
+        let y = [if self.hem { 1.0 } else { 0.0 }, if self.bar { 13.0 } else { 16.0 }];
+        (0..self.width() as usize)
+            .map(|k| {
+                let ridge = self.front && k % 2 == 1;
+                let z = axis + if !self.front { 1.0 } else if ridge { -2.0 } else { -1.0 };
+                let x = [k as f32, k as f32 + 1.0];
+                let edges = [ridge.then_some(axis - 1.0); 2];
+                let (wide, goes_on) = (x, !self.hem);
+                Slab { patch: 0, origin: [0.0; 3], x, y, z, wide, goes_on, edges, front: self.front }
+            })
+            .collect()
+    }
+
     /// Dónde queda la de un extremo de la fila, abierta en `open`, de 0 a 1.
     pub fn pose(self, at_left: bool, open: f32) -> Pose {
         let x = if at_left { 16.0 - self.width() * open } else { 0.0 };
@@ -563,24 +679,6 @@ pub fn corner(facing: Facing, pos: Pos) -> [f64; 3] {
 pub mod tests {
     use super::*;
 
-    type Matrix = [[f32; 4]; 3];
-
-    /// La matriz con la que el juego coloca una parte.
-    fn matrix(pose: Pose) -> Matrix {
-        let ([ax, ay, az], [sx, sy, sz]) = (pose.turn, pose.scale);
-        let ((s1, c1), (s2, c2), (s3, c3)) = (ax.sin_cos(), ay.sin_cos(), az.sin_cos());
-        let turn = [
-            [c3 * c2, c3 * s2 * s1 - s3 * c1, c3 * s2 * c1 + s3 * s1],
-            [s3 * c2, s3 * s2 * s1 + c3 * c1, s3 * s2 * c1 - c3 * s1],
-            [-s2, c2 * s1, c2 * c1],
-        ];
-        [0, 1, 2].map(|n| [turn[n][0] * sx, turn[n][1] * sy, turn[n][2] * sz, pose.at[n]])
-    }
-
-    fn apply(m: Matrix, v: [f32; 3]) -> [f32; 3] {
-        [0, 1, 2].map(|n| m[n][0] * v[0] + m[n][1] * v[1] + m[n][2] * v[2] + m[n][3])
-    }
-
     fn near(a: [f32; 3], b: [f32; 3], by: f32) -> bool {
         (0..3).all(|n| (a[n] - b[n]).abs() < by)
     }
@@ -596,9 +694,9 @@ pub mod tests {
             .patches()
             .into_iter()
             .map(|patch| {
-                let outer = matrix(poses.next().unwrap());
-                let inner = patch.leans.then(|| matrix(poses.next().unwrap()));
-                (patch, move |v| apply(outer, inner.map_or(v, |inner| apply(inner, v))))
+                let outer = poses.next().unwrap().matrix();
+                let place = if patch.leans { join(outer, poses.next().unwrap().matrix()) } else { outer };
+                (patch, move |v| apply(&place, v))
             })
             .collect()
     }
@@ -705,8 +803,8 @@ pub mod tests {
         let upper = Hung { from, to: joint, width, length: 8.0, thin: 1.0 };
         let lower = Hung { from: joint, to, width, length: 8.0, thin: 1.0 };
         let place = |hung: Hung| {
-            let [outer, inner] = hung.lean(1).map(matrix);
-            move |v| apply(outer, apply(inner, v))
+            let [outer, inner] = hung.lean(1).map(Pose::matrix);
+            move |v| apply(&outer, apply(&inner, v))
         };
         let (upper, lower) = (place(upper), place(lower));
         for side in [-1.0, 0.0, 1.0] {
@@ -730,8 +828,8 @@ pub mod tests {
             let (patch, width) = (fold.patch(), fold.width());
             for (at_left, wall) in [(true, 16.0), (false, 0.0)] {
                 for open in [0.1, 0.5, 1.0] {
-                    let place = matrix(fold.pose(at_left, open));
-                    let xs: Vec<f32> = patch.faces.iter().flat_map(|face| face.corners).map(|v| apply(place, v)[0]).collect();
+                    let place = fold.pose(at_left, open).matrix();
+                    let xs: Vec<f32> = patch.faces.iter().flat_map(|face| face.corners).map(|v| apply(&place, v)[0]).collect();
                     let (low, high) = (xs.iter().copied().fold(f32::MAX, f32::min), xs.iter().copied().fold(f32::MIN, f32::max));
                     let (start, end) = if at_left { (wall - width * open, wall) } else { (wall, wall + width * open) };
                     assert!((low - start).abs() < 0.001 && (high - end).abs() < 0.001, "{fold:?}");

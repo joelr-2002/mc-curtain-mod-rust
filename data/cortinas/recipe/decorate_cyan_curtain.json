@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:crafting_special_shielddecoration",
+  "banner": "#minecraft:banners",
+  "target": "cortinas:cyan_curtain",
+  "result": {
+    "id": "cortinas:cyan_curtain"
+  }
+}

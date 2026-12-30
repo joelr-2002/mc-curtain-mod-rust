@@ -546,10 +546,13 @@ def write_data():
     for color, name in zip(COLORS, names):
         path = color + "_curtain"
         wool = "minecraft:%s_wool" % color
+        # Se lleva puesto el dibujo que tenga.
+        design = {"type": "minecraft:copy_components", "source": "block_entity",
+                  "include": ["minecraft:banner_patterns", "minecraft:base_color"]}
         write_json(DATA / "loot_table" / "blocks" / (path + ".json"), {
             "type": "minecraft:block",
             "pools": [{"condition": {"type": "minecraft:survives_explosion"},
-                       "entries": [{"type": "minecraft:item", "name": name}], "rolls": 1}],
+                       "entries": [{"type": "minecraft:item", "modifier": design, "name": name}], "rolls": 1}],
             "random_sequence": "%s:blocks/%s" % (ID, path)})
         write_json(DATA / "recipe" / (path + ".json"), {
             "type": "minecraft:crafting_shaped", "category": "building", "group": "curtain",
@@ -559,6 +562,10 @@ def write_data():
             "type": "minecraft:crafting_shaped", "category": "building", "group": "dyed_curtain",
             "key": {"#": "#%s:curtains" % ID, "D": "minecraft:%s_dye" % color},
             "pattern": ["###", "#D#", "###"], "result": {"count": 8, "id": name}})
+        # Como los escudos: la cortina lisa y un estandarte, que aquí sí se gasta.
+        write_json(DATA / "recipe" / ("decorate_%s.json" % path), {
+            "type": "minecraft:crafting_special_shielddecoration", "banner": "#minecraft:banners",
+            "target": name, "result": {"id": name}})
         write_json(unlocks / (path + ".json"), unlock(name, "has_wool", wool))
         write_json(unlocks / ("dye_%s.json" % path),
                    unlock("%s:dye_%s" % (ID, path), "has_curtain", "#%s:curtains" % ID))

@@ -8,6 +8,14 @@
       "entries": [
         {
           "type": "minecraft:item",
+          "modifier": {
+            "type": "minecraft:copy_components",
+            "source": "block_entity",
+            "include": [
+              "minecraft:banner_patterns",
+              "minecraft:base_color"
+            ]
+          },
           "name": "cortinas:gray_curtain"
         }
       ],

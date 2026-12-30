@@ -194,6 +194,21 @@ impl Stage {
     }
 
     /// Cómo queda en este fotograma la tela de la pieza que hay en `pos`.
+    /// Cómo es la tela de una pieza que no se mueve, que es la que tiene su bloque.
+    pub fn still(&mut self, pos: Pos, piece: Curtain, room: &(impl World + Around)) -> Option<Shape> {
+        let (moment, _) = self.last?;
+        let Place { piece, left, right, .. } = self.place(pos, piece, room, moment.time)?;
+        Some(Shape {
+            piece,
+            open: if piece.open { 1.0 } else { 0.0 },
+            fine: false,
+            left,
+            right,
+            parts: [const { Vec::new() }; 3],
+            depths: [[0.0; EDGES]; 3],
+        })
+    }
+
     pub fn shape(&mut self, pos: Pos, piece: Curtain, room: &(impl World + Around)) -> Option<Shape> {
         let (moment, wind) = self.last?;
         let place = self.place(pos, piece, room, moment.time)?;

@@ -363,20 +363,24 @@ pub fn pieces(world: &impl World, start: Pos, first: Curtain) -> Vec<(Pos, Curta
     let mut next = 0;
     while let Some(&(pos, curtain)) = found.get(next) {
         next += 1;
-        for edge in Edge::ALL {
+        for piece in beside(world, pos, curtain) {
             if found.len() >= MAX_PIECES {
                 return found;
             }
-            let beside = edge.step(curtain.facing, pos);
-            if seen.insert(beside)
-                && let Some((other, true)) = world.curtain(beside)
-                && first.joins(other)
-            {
-                found.push((beside, other));
+            if seen.insert(piece.0) {
+                found.push(piece);
             }
         }
     }
     found
+}
+
+/// Las piezas a las que está unida la de `pos`: la de encima, la de debajo y las de los lados.
+pub fn beside(world: &impl World, pos: Pos, curtain: Curtain) -> impl Iterator<Item = (Pos, Curtain)> {
+    Edge::ALL.into_iter().filter_map(move |edge| {
+        let pos = edge.step(curtain.facing, pos);
+        world.curtain(pos).filter(|(other, same)| *same && curtain.joins(*other)).map(|(other, _)| (pos, other))
+    })
 }
 
 /// El primer hueco bajo la columna de `start`, si la cortina puede alargarse hasta él.

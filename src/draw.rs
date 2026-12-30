@@ -2,19 +2,21 @@
 //! fotograma, y no el mod por su cuenta, porque así también da sombra con los shaders. Cómo queda lo
 //! decide `motion.rs`.
 
-use crate::cloth::{self, Face, Fold, Patch, Pose, Sheet};
+use crate::cloth::{self, Face, Fold, Matrix, Patch, Pose, Sheet};
 use crate::curtain::{Curtain, Facing, Hang, Pos, World};
-use crate::motion::{Moment, Stage};
+use crate::design::{self, Decal, Design, Mask, Print, Spread, Toward, Window};
+use crate::motion::{Moment, Shape, Stage};
 use crate::quality::{self, Graphics, Level, Tuner};
 use crate::touch::{Body, Walker};
 use crate::wind::Around;
 use crate::{COLORS, Look, Room, Shown, lock, read};
 use mod_api::{
-    self, BlockEntityEvent, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent,
-    BlockEntitySubmitEvent, BlockEntityViewDistanceEvent, BlockMetadata, BlockPart, BlockSprites, BlockState,
-    ClientHost, Compound, Direction, EntityRef, EntityTypeKey, GameMode, Heightmap, Host, HostBlockStates, HostSide,
-    Identifier, KeptModel, KeptModelError, LevelRef, LevelSide, LightLayer, ModelPart, ModelPolygon, ModelVertex,
-    PartOverride, PartPose, StateCollision, StatefulBlockEntityEvent,
+    self, BlockEntityCollectComponentsEvent, BlockEntityEvent, BlockEntityOnLoadEvent, BlockEntityPart,
+    BlockEntityRenderBoundingBoxEvent, BlockEntitySubmitEvent, BlockEntityUpdateTagEvent,
+    BlockEntityViewDistanceEvent, BlockMetadata, BlockPart, BlockSprites, BlockState, ClientHost, Compound,
+    Direction, EntityRef, EntityTypeKey, GameMode, Heightmap, Host, HostBlockStates, HostSide, Identifier, KeptModel,
+    KeptModelError, LevelRef, LevelSide, LightLayer, ModelPart, ModelPolygon, ModelVertex, PackType, PartOverride,
+    PartPose, StateCollision, StatefulBlockEntityEvent,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -60,6 +62,8 @@ struct Passer {
 
 /// Las piezas de las que se recuerda la luz, como mucho.
 const REMEMBERED: usize = 16384;
+/// Cuántos dibujos de piezas se guardan preparados.
+const PAINTINGS: usize = 4096;
 
 /// Lo que la luz de una pieza puede apartarse de la que le toca, en dieciseisavos de nivel.
 const BLEND: u32 = 32;
@@ -105,9 +109,105 @@ pub struct View {
     /// Lo que enseña cada estado por cada lado, y con qué recursos del juego se preguntó.
     painted: HashMap<BlockState, Option<BlockSprites>>,
     resources: u64,
+    /// Los dibujos de las piezas, y dónde pinta cada patrón.
+    paintings: HashMap<Pos, Painting>,
+    masks: HashMap<String, Option<Mask>>,
+}
+
+/// El dibujo de una pieza, ya preparado.
+struct Painting {
+    /// De dónde sale: los datos de su entidad de bloque y el color de la cortina.
+    data: Compound,
+    color: usize,
+    print: Option<(Window, Print)>,
+    /// Lo que se ve de él en la tela extendida y en la recogida, en el extremo izquierdo o en el derecho.
+    decals: HashMap<(Option<bool>, usize), Vec<Decal>>,
 }
 
 impl View {
+    /// Prepara el dibujo de una pieza de color `color` con esos datos. Devuelve si tiene alguno.
+    fn prepare(&mut self, host: &dyn ClientHost, pos: Pos, data: &Compound, color: usize) -> bool {
+        if design::is_plain(data) {
+            return false;
+        }
+        if let Some(known) = self.paintings.get(&pos)
+            && known.color == color
+            && known.data == *data
+        {
+            return known.print.is_some();
+        }
+        let print = Design::read(data).map(|(design, cell)| (Window::new(cell), self.print(host, &design, color)));
+        let is_painted = print.is_some();
+        if self.paintings.len() >= PAINTINGS {
+            self.paintings.clear();
+        }
+        self.paintings.insert(pos, Painting { data: data.clone(), color, print, decals: HashMap::new() });
+        is_painted
+    }
+
+    /// Pinta un dibujo con los patrones que tenga ahora el juego.
+    fn print(&mut self, host: &dyn ClientHost, design: &Design, color: usize) -> Print {
+        let layers: Vec<(String, usize)> = design.layers().collect();
+        if self.masks.len() >= PAINTINGS {
+            self.masks.clear();
+        }
+        for (file, _) in &layers {
+            if !self.masks.contains_key(file) {
+                let id = Identifier::parse(file).ok();
+                let found = id.and_then(|id| host.resource(PackType::ClientResources, &id));
+                self.masks.insert(file.clone(), found.and_then(|found| Mask::read(&found)));
+            }
+        }
+        let layers: Vec<(&Mask, usize)> =
+            layers.iter().filter_map(|(file, color)| Some((self.masks.get(file)?.as_ref()?, *color))).collect();
+        Print::new(color, design.base, &layers)
+    }
+
+    /// Pone el dibujo sobre una cara de la pieza. `tints` es lo oscuros que van las caras y los cantos, y
+    /// `eye`, desde dónde se mira, para no poner lo que no se ve.
+    fn paint(
+        &mut self,
+        event: &mut BlockEntitySubmitEvent<'_>,
+        shape: &Shape,
+        (facing, front): (Facing, bool),
+        tints: [u32; 2],
+        eye: Option<[f32; 3]>,
+    ) {
+        let Some(Painting { print: Some((window, print)), decals, .. }) = self.paintings.get_mut(&event.pos) else {
+            return;
+        };
+        let (angle, at) = cloth::turn(facing);
+        let whole = Pose { part: 0, at, turn: [0.0, angle, 0.0], scale: [1.0; 3] }.matrix();
+        let sheet = shape.sheet(front);
+        let hem = if sheet.hem { "_hem" } else { "" };
+        let mut stick = |sprite: &str, decals: &[Decal], places: &[Matrix]| {
+            for decal in decals {
+                let corners = decal.corners.map(|corner| cloth::apply(&places[decal.patch], corner).map(|n| n / 16.0));
+                if eye.is_none_or(|eye| faces(corners, eye)) {
+                    let tint = tints[usize::from(decal.toward != Toward::Viewer)];
+                    event.draw.quad(sprite, corners, decal.uv, multiply(decal.color, tint));
+                }
+            }
+        };
+        if shape.open() < 1.0 {
+            let mut poses = Vec::new();
+            sheet.poses(shape, &mut poses);
+            let places: Vec<Matrix> = sheet.places(&poses).into_iter().map(|place| cloth::join(whole, place)).collect();
+            let seen = decals
+                .entry((None, sheet.index()))
+                .or_insert_with(|| window.decals(print, &sheet.slabs(), Spread::Flat));
+            stick(&format!("cortinas:block/white_curtain{hem}"), seen, &places);
+        }
+        for (fold, pose) in shape.folds(front) {
+            let left = pose.at[0] > 0.0;
+            let seen = decals.entry((Some(left), fold.index())).or_insert_with(|| {
+                window.decals(print, &fold.slabs(), Spread::Gathered { left, width: fold.width() })
+            });
+            let place = cloth::join(whole, pose.matrix());
+            stick(&format!("cortinas:block/white_curtain_gathered{hem}"), seen, &[place]);
+        }
+    }
+
     /// Prepara los modelos de la tela, que valen para todos los colores.
     pub fn keep_models(&mut self, host: &mut dyn ClientHost) {
         if !self.models.is_empty() {
@@ -278,7 +378,9 @@ impl View {
             // De un bloque al siguiente cambia un nivel como mucho: si es más, hay algo en medio.
             let alike = column.iter().filter(|(steps, light)| light[n].abs_diff(own[n]) <= *steps);
             let (sum, count) = alike.fold((0, 0), |(sum, count), (_, light)| (sum + 16 * light[n], count + 1));
-            (sum / count.max(1)).clamp((16 * own[n]).saturating_sub(BLEND), 16 * own[n] + BLEND)
+            // Si la cortina no se ha medido, solo se sabe la suya.
+            let middle = if count > 0 { sum / count } else { 16 * own[n] };
+            middle.clamp((16 * own[n]).saturating_sub(BLEND), 16 * own[n] + BLEND)
         });
         let light = sky | (block << 8);
         if self.lights.len() > REMEMBERED {
@@ -354,6 +456,14 @@ struct Wall {
     /// El color por el que se multiplica, 0xRRGGBB, y si la pintan unos shaders.
     tint: u32,
     shaders: bool,
+}
+
+/// Si una cara se ve desde `eye`.
+fn faces(corners: [[f32; 3]; 4], eye: [f32; 3]) -> bool {
+    let to = |n: usize| [0, 1, 2].map(|k| corners[n][k] - corners[0][k]);
+    let ([a, b, c], [d, e, f]) = (to(1), to(2));
+    let normal = [b * f - c * e, c * d - a * f, a * e - b * d];
+    (0..3).map(|k| normal[k] * (eye[k] - corners[0][k])).sum::<f32>() > 0.0
 }
 
 /// El producto de dos colores, 0xRRGGBB.
@@ -455,6 +565,17 @@ impl BlockEntityPart for ClothPart {
         Some(Compound::default())
     }
 
+    /// El dibujo, para quien la ve. Va también cuando no hay, por si antes lo había.
+    fn block_entity_update_tag(&self, event: &mut BlockEntityUpdateTagEvent<'_>) -> Option<Compound> {
+        let design = Design::read(&event.entity.nbt);
+        Some(Design::write(design.as_ref().map(|(design, cell)| (design, *cell))))
+    }
+
+    /// Y para el objeto que suelta al romperla o que se coge con el botón de en medio.
+    fn block_entity_collect_components(&self, event: &mut BlockEntityCollectComponentsEvent<'_>) -> Option<Compound> {
+        Some(Design::read(&event.entity.nbt)?.0.components())
+    }
+
     /// Una pieza que aparece, sola o con todo su terreno: la cortina puede haber crecido.
     fn block_entity_on_load(&self, host: HostSide<'_>, event: &mut BlockEntityOnLoadEvent) {
         if let HostSide::Client(_) = host {
@@ -500,28 +621,32 @@ impl BlockEntityPart for ClothPart {
             if view.resources != resources {
                 view.resources = resources;
                 view.painted.clear();
+                view.paintings.clear();
+                view.masks.clear();
             }
         }
         let pos = event.pos;
-        if !view.stage.draws(pos, piece) {
-            // La tela está en la malla del bloque: no hay que volver a preguntar hasta que cambie.
+        let is_painted = view.prepare(host, pos, &event.entity.nbt, color);
+        // Si no se mueve, la tela está en la malla del bloque: aquí solo va el dibujo.
+        let loose = view.stage.draws(pos, piece);
+        if !loose && !is_painted {
+            // No hay que volver a preguntar hasta que cambie.
             event.draw.keep();
             return;
         }
 
         let level = Shown { host, level };
         let around = Outlook { host, room: Room { level: &level, block: event.state.block() } };
-        let Some(shape) = view.stage.shape(pos, piece, &around) else {
+        let shape =
+            if loose { view.stage.shape(pos, piece, &around) } else { view.stage.still(pos, piece, &around) };
+        let Some(shape) = shape else {
             return;
         };
         // Si la tela no se mueve más que al abrirse, vale lo mismo hasta que cambie el bloque o su luz. La
         // de una que cuelga en medio no se la da su bloque, que está a oscuras.
-        let kept = view.level == Level::Minimal
-            && piece.hang == Hang::Wall
-            && !piece.open
-            && shape.open() <= 0.0
-            && shape.is_still();
-        view.loose += usize::from(!kept);
+        let is_calm = view.level == Level::Minimal && !piece.open && shape.open() <= 0.0 && shape.is_still();
+        let kept = piece.hang == Hang::Wall && (!loose || is_calm);
+        view.loose += usize::from(loose && !kept);
         // Se dibujan solo las caras que dan a la cámara.
         let depth = cloth::along(piece.facing, glance.camera)[1] - cloth::corner(piece.facing, pos)[1];
         let front = depth < f64::from(cloth::axis(piece.hang));
@@ -536,21 +661,34 @@ impl BlockEntityPart for ClothPart {
         };
 
         // Tapa siempre el bloque de detrás y, si cuelga en medio del suyo, también el de delante. Cada cara
-        // se ve solo desde el lado de la cortina.
-        let mut wall = |toward| view.wall(host, &level, event, Wall { toward, tint: tints[0].1, shaders });
-        if kept || depth < 16.0 {
-            wall(piece.facing);
+        // se ve solo desde el lado de la cortina, y lleva la luz de ese lado.
+        let mut walls = Vec::new();
+        if loose && (kept || depth < 16.0) {
+            walls.push(piece.facing);
         }
-        if depth > 0.0 && piece.hang == Hang::Center {
-            wall(piece.facing.opposite());
+        if loose && depth > 0.0 && piece.hang == Hang::Center {
+            walls.push(piece.facing.opposite());
+        }
+        for toward in walls {
+            let light = view.light(&level, pos, piece, toward == piece.facing, shape.open() > 0.0, glance.time);
+            event.draw.set_light(light);
+            view.wall(host, &level, event, Wall { toward, tint: tints[0].1, shaders });
         }
 
         let (angle, by) = cloth::turn(piece.facing);
         let mut whole = PartPose::offset(by[0], by[1], by[2]);
         whole.y_rot = angle;
+        let eye = (!kept).then(|| [0, 1, 2].map(|n| (glance.camera[n] - f64::from(pos[n])) as f32));
         for front in sides {
             let light = view.light(&level, pos, piece, front, shape.open() > 0.0, glance.time);
             event.draw.set_light(light);
+            if is_painted {
+                let tints = [tints[0].1, tints[tints.len() - 1].1];
+                view.paint(event, &shape, (piece.facing, front), tints, eye);
+            }
+            if !loose {
+                continue;
+            }
             let mut parts = vec![PartOverride::new(0, whole, true)];
             let sheet = shape.sheet(front);
             if !shape.is_still() {
