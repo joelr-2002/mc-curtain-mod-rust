@@ -7,7 +7,7 @@
 
 use crate::COLORS;
 use crate::cloth::{STRIPS, Slab};
-use crate::curtain::{Facing, Pos};
+use crate::curtain::{Facing, MAX_PIECES, Pos};
 use crate::png;
 use mod_api::{Compound, Tag};
 
@@ -112,7 +112,9 @@ impl Design {
         };
         let [x, y, width, height] = *<&[i32; 4]>::try_from(cell.as_slice()).ok()?;
         let inside = (0..width).contains(&x) && (0..height).contains(&y);
-        inside.then_some((Self { base, layers }, Cell { at: [x, y], size: [width, height] }))
+        // Con comandos puede venir cualquier cosa.
+        let fits = width.max(height) as usize <= MAX_PIECES;
+        (inside && fits).then_some((Self { base, layers }, Cell { at: [x, y], size: [width, height] }))
     }
 
     /// Los datos de la entidad de bloque de una pieza. Sin dibujo el campo va vacío, para que quien ya
@@ -572,7 +574,9 @@ mod tests {
         // Un estandarte liso no tiene dibujo, y un trozo de fuera no vale.
         assert_eq!(Design::of_item(Some(&Compound::from([(PATTERNS.into(), Tag::List(vec![]))])), 1), None);
         assert_eq!(Design::of_item(None, 1), None);
-        assert_eq!(Design::read(&Design::write(Some((&design, Cell { at: [2, 0], size: [2, 3] })))), None);
+        for (at, size) in [([2, 0], [2, 3]), ([0, 0], [i32::MAX, 1]), ([0, 0], [1, i32::MAX]), ([0, 0], [0, -1])] {
+            assert_eq!(Design::read(&Design::write(Some((&design, Cell { at, size })))), None, "{size:?}");
+        }
     }
 
     #[test]

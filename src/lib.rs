@@ -29,8 +29,7 @@ use mod_api::{
     HostSide, InteractionResult, IsPathfindableEvent, ItemKey, ItemStack, LevelHost, LevelRef, LevelTicksHost,
     LevelWriteHost, LightLayer, MirrorEvent, NeighborChangedV2Event, OnPlaceEvent, PathComputationType,
     PlacementSource, Registrar, RegistrationContext, RotateEvent, ServerHost, ServerStoppedEvent, ServerTickEvent,
-    ServerTickPhase,
-    SetPlacedByEvent, SettingSpec, SoundSource, StateForPlacementEvent, StructureMirror, StructureRotation,
+    ServerTickPhase, SetPlacedByEvent, SettingSpec, SoundSource, StateForPlacementEvent, StructureMirror, StructureRotation,
     TickBlockEvent, UpdateShapeEvent, UseItemOnBlockEvent, UsePhase, WorldgenHost,
 };
 use quality::Level;
