@@ -1,11 +1,11 @@
 id = "cortinas"
 name = "Cortinas"
-version = "0.4.1"
+version = "1.0.0"
 # Horizon no traduce la ficha de un mod: van los dos idiomas, un párrafo cada uno.
 description = """
-Curtains for windows and doors in all 16 colors. Right-click opens or closes the whole curtain; it also responds to redstone. Right-click one with a banner to give it the banner's design.
+Curtains for windows and doors in all 16 colors. Right-click opens or closes the whole curtain; it also responds to redstone. Right-click one with a banner to give it the banner's design. Monsters can't see you through a closed one.
 
-Cortinas para ventanas y puertas en los 16 colores. Clic derecho abre o cierra la cortina entera; también responde a la redstone. Clic derecho con un estandarte le pone su diseño."""
+Cortinas para ventanas y puertas en los 16 colores. Clic derecho abre o cierra la cortina entera; también responde a la redstone. Clic derecho con un estandarte le pone su diseño. Los monstruos no te ven a través de una cerrada."""
 authors = ["joelr-2002"]
 license = "MIT"
 license_url = "https://github.com/joelr-2002/mc-curtain-mod-rust/blob/main/LICENSE"
