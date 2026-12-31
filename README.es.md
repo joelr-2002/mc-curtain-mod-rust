@@ -77,7 +77,7 @@ Las piezas del mismo color que se tocan forman una sola cortina, de hasta 512 pi
 | 8 cortinas de cualquier color alrededor de 1 tinte | 8 cortinas del color del tinte |
 | 1 cortina y 1 estandarte | La cortina con el diseño del estandarte (este se gasta) |
 
-También tienen su propia pestaña en el inventario del modo creativo. Los nombres y los subtítulos están en español y en inglés de Estados Unidos.
+También tienen su propia pestaña en el inventario del modo creativo. Los nombres y los subtítulos están en español, inglés, portugués, francés y alemán.
 
 <img src="docs/creativo-es.png" alt="La pestaña Cortinas en el inventario del modo creativo" width="420">
 

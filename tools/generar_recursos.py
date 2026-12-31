@@ -599,20 +599,52 @@ VARIANTS = {
     "es_uy": {"light_blue": "celeste", "purple": "violeta"},
     "es_ve": {"light_blue": "azul cielo", "lime": "verde limón", "cyan": "turquesa"},
 }
+PORTUGUESE = ["Branca", "Laranja", "Magenta", "Azul-Clara", "Amarela", "Verde-Limão", "Rosa", "Cinza", "Cinza-Clara",
+              "Ciano", "Roxa", "Azul", "Marrom", "Verde", "Vermelha", "Preta"]
+FRENCH = ["blanc", "orange", "magenta", "bleu clair", "jaune", "vert clair", "rose", "gris", "gris clair", "cyan",
+          "violet", "bleu", "marron", "vert", "rouge", "noir"]
+GERMAN = ["Weißer", "Oranger", "Magenta", "Hellblauer", "Gelber", "Hellgrüner", "Rosa", "Grauer", "Hellgrauer",
+          "Türkiser", "Violetter", "Blauer", "Brauner", "Grüner", "Roter", "Schwarzer"]
+# Las cortinas, la de un color, los colores con lo que cambia en cada variante, y lo que se oye.
+OTHERS = {
+    "pt_br": ("Cortinas", "Cortina %s", PORTUGUESE, {}, "Cortina se abre", "Cortina se fecha"),
+    "pt_pt": ("Cortinas", "Cortina %s", PORTUGUESE,
+              {"lime": "Verde-Lima", "gray": "Cinzenta", "light_gray": "Cinzento-Clara", "cyan": "Cíano",
+               "brown": "Castanha"}, "Cortina aberta", "Cortina fechada"),
+    "fr_fr": ("Rideaux", "Rideau %s", FRENCH, {}, "Rideau qui s'ouvre", "Rideau qui se ferme"),
+    "fr_ca": ("Rideaux", "Rideau %s", FRENCH,
+              {"light_blue": "bleu pâle", "lime": "vert lime", "light_gray": "gris pâle", "purple": "mauve",
+               "brown": "brun"}, "Rideau qui s'ouvre", "Rideau qui se ferme"),
+    "de_de": ("Vorhänge", "%s Vorhang", GERMAN, {}, "Vorhang öffnet sich", "Vorhang schließt sich"),
+}
 
 
-# Los textos del ajuste, en el orden de OPTIONS de src/quality.rs.
+# Los textos del ajuste en cada idioma, en el orden de OPTIONS de src/quality.rs.
 SETTING = {
-    "en_us": ("Curtain movement",
-              "How much curtains move with the wind and with whatever walks through them. Automatic follows your "
-              "video settings and eases off if curtains slow the game down. Minimal only moves them when they open "
-              "or close.",
-              ("Automatic", "Full", "Reduced", "Minimal")),
-    "es_es": ("Movimiento de las cortinas",
-              "Cuánto se mueven las cortinas con el viento y con quien las cruza. En automático depende de tus "
-              "opciones gráficas, y se reduce si las cortinas hacen que el juego vaya lento. En mínimo solo se "
-              "mueven al abrirse y al cerrarse.",
-              ("Automático", "Completo", "Reducido", "Mínimo")),
+    "en": ("Curtain movement",
+           "How much curtains move with the wind and with whatever walks through them. Automatic follows your "
+           "video settings and eases off if curtains slow the game down. Minimal only moves them when they open "
+           "or close.",
+           ("Automatic", "Full", "Reduced", "Minimal")),
+    "es": ("Movimiento de las cortinas",
+           "Cuánto se mueven las cortinas con el viento y con quien las cruza. En automático depende de tus "
+           "opciones gráficas, y se reduce si las cortinas hacen que el juego vaya lento. En mínimo solo se "
+           "mueven al abrirse y al cerrarse.",
+           ("Automático", "Completo", "Reducido", "Mínimo")),
+    "pt": ("Movimento das cortinas",
+           "O quanto as cortinas se movem com o vento e com quem passa por elas. No automático, depende dos gráficos "
+           "escolhidos e diminui se as cortinas deixarem o jogo lento. No mínimo, só se movem ao abrir e ao fechar.",
+           ("Automático", "Completo", "Reduzido", "Mínimo")),
+    "fr": ("Mouvement des rideaux",
+           "À quel point les rideaux bougent avec le vent et au passage de ceux qui les traversent. En mode "
+           "automatique, cela dépend des graphismes choisis et diminue si les rideaux ralentissent le jeu. En mode "
+           "minimal, ils ne bougent que lorsqu'ils s'ouvrent ou se ferment.",
+           ("Automatique", "Complet", "Réduit", "Minimal")),
+    "de": ("Bewegung der Vorhänge",
+           "Wie stark sich Vorhänge im Wind bewegen und wenn jemand hindurchgeht. Automatisch richtet sich nach den "
+           "Grafikeinstellungen und verringert die Bewegung, wenn Vorhänge das Spiel verlangsamen. Bei Minimal "
+           "bewegen sie sich nur beim Öffnen und Schließen.",
+           ("Automatisch", "Voll", "Verringert", "Minimal")),
 }
 
 
@@ -622,7 +654,7 @@ def write_texts():
         texts.update(("block.%s.%s_curtain" % (ID, color), block(color, i)) for i, color in enumerate(COLORS))
         texts["subtitles.%s.curtain.open" % ID] = opens
         texts["subtitles.%s.curtain.close" % ID] = closes
-        label, tooltip, options = SETTING.get(code, SETTING["es_es"])
+        label, tooltip, options = SETTING[code[:2]]
         setting = "%s.options.movement" % ID
         texts.update({setting: label, setting + ".tooltip": tooltip})
         texts.update(("%s.%s" % (setting, key), option)
@@ -633,6 +665,8 @@ def write_texts():
     for code, changes in VARIANTS.items():
         lang(code, "Cortinas", lambda color, i, c=changes: "Cortina " + c.get(color, SPANISH[i]),
              "Se abre una cortina", "Se cierra una cortina")
+    for code, (title, block, colors, changes, opens, closes) in OTHERS.items():
+        lang(code, title, lambda color, i, b=block, c=colors, d=changes: b % d.get(color, c[i]), opens, closes)
     # El roce de tela del juego, nombrado (no copiado) y con subtitulo propio.
     rustle = "minecraft:item.armor.equip_leather"
     write_json(ASSETS / "sounds.json", {

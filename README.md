@@ -77,7 +77,7 @@ Pieces of the same color that touch become a single curtain, up to 512 pieces.
 | 8 curtains of any color around 1 dye | 8 curtains of the dye's color |
 | 1 curtain and 1 banner | The curtain with the banner's design (uses up the banner) |
 
-They also have their own tab in the creative inventory. Names and subtitles are in US English and Spanish.
+They also have their own tab in the creative inventory. Names and subtitles are in English, Spanish, Portuguese, French, and German.
 
 <img src="docs/creativo-en.png" alt="The Curtains tab in the creative inventory" width="420">
 
