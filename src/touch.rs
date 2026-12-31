@@ -264,50 +264,63 @@ impl Contact {
 
 /// Cómo abre alguien una fila de tela.
 #[derive(Clone, Copy, Debug)]
-pub struct Parting<'a> {
-    contact: &'a Contact,
+pub struct Parting {
+    contact: Contact,
     /// El punto por el que la abre, con la medida de [`cloth::along`]. La tela se reparte a sus lados.
     pub split: f64,
+    /// Hasta dónde se nota a cada lado de ese punto.
+    pub reach: f32,
 }
 
-impl Parting<'_> {
+impl Parting {
+    fn new(contact: Contact, split: f64) -> Self {
+        let (widest, aside) = (contact.widest(), (contact.at - split) as f32);
+        let reach = ((1.5 * widest).max(widest + aside.abs()) / SQUEEZE).max(REACH);
+        Self { contact, split, reach }
+    }
+
     /// Lo que se ha apartado de ese punto quien la abre.
     fn aside(&self) -> f32 {
         (self.contact.at - self.split) as f32
     }
 
-    /// Hasta dónde se nota a cada lado del punto por el que se abre.
-    pub fn reach(&self) -> f32 {
-        let widest = self.contact.widest();
-        ((1.5 * widest).max(widest + self.aside().abs()) / SQUEEZE).max(REACH)
+    /// Lo más que da `measure` a la altura `height`, entre él y quien lleve encima.
+    fn most(&self, height: f64, measure: impl Fn(&Body, f32) -> f32) -> f32 {
+        let bodies = std::iter::once((self.contact.feet, self.contact.body)).chain(self.contact.rider);
+        bodies.map(|(feet, body)| measure(&body, (height - feet) as f32)).fold(0.0, f32::max)
+    }
+
+    /// Lo que se nota a la altura `height`, de 0 a 1.
+    pub fn shown(&self, height: f64) -> f32 {
+        self.contact.open.at * self.most(height, Body::fade)
     }
 
     /// Lo que se corre la tela a la altura `height` hacia x = 0 y hacia x = 16. Negativo es lo que aún puede
     /// acercársele la de ese lado sin tocarlo.
     pub fn shifts(&self, height: f64) -> [f32; 2] {
-        let Contact { feet, body, rider, open, .. } = *self.contact;
-        let (room, fade) = std::iter::once((feet, body))
-            .chain(rider)
-            .map(|(feet, body)| ((height - feet) as f32, body))
-            .map(|(y, body)| (body.room(y), body.fade(y)))
-            .fold((0.0f32, 0.0f32), |most, one| (most.0.max(one.0), most.1.max(one.1)));
-        let aside = fade * self.aside();
-        [room - aside, room + aside].map(|shift| open.at * shift)
+        let room = self.contact.open.at * self.most(height, Body::room);
+        let aside = self.shown(height) * self.aside();
+        [room - aside, room + aside]
     }
 
-    /// Lo que se va hacia atrás la tela que está a `away` píxeles del hueco, a lo ancho, y cuelga `below`
-    /// por debajo de la barra, que está a la altura `bar`.
-    pub fn push(&self, away: f32, below: f32, bar: f64) -> f32 {
-        let near = (1.0 - away.abs() / self.reach()).max(0.0);
+    /// Lo que se va hacia atrás en el hueco la tela que cuelga `below` por debajo de la barra, que está a la
+    /// altura `bar`.
+    pub fn push(&self, below: f32, bar: f64) -> f32 {
         // La barra no se mueve, y lo que hay entre ella y el cuerpo va detrás de él.
         let body = (bar - self.contact.feet) as f32 - 0.6 * self.contact.body.tall();
-        self.contact.push.at * near * near * (below / (body + 10.0).max(24.0)).clamp(0.0, 1.0)
+        self.contact.push.at * (below / (body + 10.0).max(24.0)).clamp(0.0, 1.0)
+    }
+
+    /// La parte de eso que se nota a `away` píxeles del hueco, a lo ancho.
+    pub fn near(&self, away: f32) -> f32 {
+        let near = (1.0 - away.abs() / self.reach).max(0.0);
+        near * near
     }
 }
 
 /// Cómo abren entre todos una fila de tela, de los que la tocan. Entre uno y un extremo, o entre dos, solo
 /// queda la tela que cabe: pegado a un extremo no cabe ninguna, y se va toda hacia el otro lado.
-pub fn partings<'a>(contacts: &'a [Contact], row: &Row) -> Vec<Parting<'a>> {
+pub fn partings(contacts: &[Contact], row: &Row) -> Vec<Parting> {
     let [low, high] = row.ends;
     let found: Vec<&Contact> = contacts.iter().filter(|contact| contact.touches(row)).collect();
     let split = |contact: &Contact| {
@@ -327,28 +340,10 @@ pub fn partings<'a>(contacts: &'a [Contact], row: &Row) -> Vec<Parting<'a>> {
         let split = if from <= to { contact.split.clamp(from, to) } else { (from + to) / 2.0 };
         split.clamp(low, high)
     };
-    found.iter().map(|contact| Parting { contact, split: split(contact) }).collect()
+    found.iter().map(|contact| Parting::new(**contact, split(contact))).collect()
 }
 
-/// Deja en `partings`, cada uno con el punto por el que abre, solo los que mueven la tela que va de `low` a
-/// `high`. Uno corre también la que otro abre, así que cuentan los que mueven a esos, estén donde estén.
-pub fn keep_near(partings: &mut Vec<(f32, Parting)>, [mut low, mut high]: [f32; 2]) {
-    let most = partings.iter().map(|(_, parting)| parting.reach()).fold(0.0, f32::max);
-    let more = if partings.len() > 1 { SQUEEZE * most } else { 0.0 };
-    let mut from = [f32::MAX, f32::MIN];
-    while from != [low, high] {
-        from = [low, high];
-        for (split, parting) in partings.iter() {
-            let reach = parting.reach() + more;
-            if split + reach > low && split - reach < high {
-                (low, high) = (low.min(*split), high.max(*split));
-            }
-        }
-    }
-    partings.retain(|(split, _)| (low..=high).contains(split));
-}
-
-/// El hueco que hay en una pieza a una altura.
+/// El hueco que abre alguien a una altura.
 #[derive(Clone, Copy, Debug)]
 pub struct Gap {
     sides: [Side; 2],
@@ -374,6 +369,25 @@ impl Gap {
             Side { from: from[n], shift, reach, fade: (SQUEEZE * reach / shift.max(0.001)).clamp(1.0, 2.0) }
         };
         Self { sides: [side(0), side(1)] }
+    }
+
+    /// El mismo, si se mide desde `start`.
+    pub fn seen_from(self, start: f32) -> Self {
+        Self { sides: self.sides.map(|side| Side { from: side.from - start, ..side }) }
+    }
+
+    /// Lo que más corre la tela.
+    pub fn shift(&self) -> f32 {
+        self.sides[0].shift.max(self.sides[1].shift)
+    }
+
+    /// Hasta dónde lleva los bordes de una pieza, que ya están en `edges`, si la fila se abre por `split`, a
+    /// contar desde el derecho. `None` si a esa pieza no le llega.
+    pub fn pull(&self, edges: [f32; 2], split: f32) -> Option<[f32; 2]> {
+        let [right, left] = &self.sides;
+        let near = split > 0.0 && right.shift > 0.0 && edges[1] > right.from - right.reach
+            || split < 16.0 && left.shift > 0.0 && edges[0] < left.from + left.reach;
+        near.then(|| [self.part(edges[0], split <= 0.0), self.part(edges[1], split < 16.0)])
     }
 
     /// Dónde queda el punto `x`, que está del lado de x = 16 si `left`. Las tiras se aprietan junto al
@@ -546,7 +560,7 @@ mod tests {
     const HORSE: Body = Body { size: [1.4, 1.6], upright: false };
 
     /// Cómo abre `contact`, él solo, una fila de `width` bloques.
-    fn parting(contact: &Contact, width: f64) -> Parting<'_> {
+    fn parting(contact: &Contact, width: f64) -> Parting {
         partings(std::slice::from_ref(contact), &row(width)).pop().expect("la toca")
     }
 

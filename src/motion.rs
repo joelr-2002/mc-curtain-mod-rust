@@ -6,7 +6,7 @@
 
 use crate::cloth::{self, Drape, EDGES, Fold, Pose, ROD, Sheet};
 use crate::curtain::{self, Curtain, Edge, Hang, Pos, World};
-use crate::touch::{self, Gap, Parting, Plane, Row, Touch, Walker};
+use crate::touch::{self, Contact, Gap, Parting, Plane, Row, Touch, Walker};
 use crate::wind::{self, Around, Exposure, Wind};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -99,6 +99,9 @@ pub struct Stage {
     /// Las zonas en las que hay, o ha habido, alguna.
     zones: BTreeSet<Pos>,
     touch: Touch,
+    /// Las filas que ya se han mirado en este fotograma por si las aparta alguien, por la pieza de su extremo
+    /// derecho y las que tiene de más.
+    openings: BTreeMap<(Pos, i32), Opening>,
     /// Si en este fotograma ya se ha mirado el aire que le da a alguna.
     busy: bool,
 }
@@ -177,6 +180,7 @@ impl Stage {
         }
         let places = &self.places;
         self.touch.advance(walkers, ticks / 20.0, |walker| rows(places, walker));
+        self.openings.clear();
         self.last = Some((moment, Wind::at(moment.time / 20.0, moment.rain, moment.thunder)));
         self.busy = false;
         if self.places.len() > REMEMBERED {
@@ -204,7 +208,17 @@ impl Stage {
         let place = self.place(pos, piece, room, moment.time)?;
         let whole = self.wholes.get(&place.whole)?;
         let open = self.openness(pos, piece, moment.now);
-        Some(Shape::new(pos, place, open, whole, &wind, &moment, self.touch.contacts()))
+        // Se abre igual para todas las piezas de la fila.
+        let contacts = self.touch.contacts();
+        let opening = if open < 1.0 && !contacts.is_empty() {
+            let left = piece.facing.turned(1).normal();
+            let start = [0, 1, 2].map(|n| pos[n] - place.right * left[n]);
+            let more = place.left + place.right;
+            Some(self.openings.entry((start, more)).or_insert_with(|| Opening::new(contacts, &piece, start, more)))
+        } else {
+            None
+        };
+        Some(Shape::new(pos, place, open, whole, &wind, &moment, opening))
     }
 
     /// Las piezas de la cortina que están encima o debajo de la de `pos`, y ella misma.
@@ -317,6 +331,72 @@ fn rows(places: &BTreeMap<Pos, Place>, walker: &Walker) -> Vec<Row> {
 /// Un hueco en una pieza a una altura, y el punto en reposo por el que se abre.
 type Part = (f32, Gap);
 
+/// Cómo abren en un fotograma una fila de tela los que la tocan. A lo ancho se mide desde su extremo derecho.
+#[derive(Debug)]
+struct Opening {
+    /// A qué altura está, y lo que mide.
+    height: f64,
+    wide: f32,
+    /// Quiénes la abren, y por dónde.
+    partings: Vec<(f32, Parting)>,
+    /// Los huecos que hay a cada altura con la fila así de abierta.
+    parts: Vec<([f32; 2], Vec<Part>)>,
+}
+
+impl Opening {
+    /// La de la fila que empieza en `start`, donde cuelga `piece`, y tiene `more` piezas más.
+    fn new(contacts: &[Contact], piece: &Curtain, start: Pos, more: i32) -> Self {
+        let [low, _, height] = cloth::corner(piece.facing, start);
+        let wide = 16.0 + 16.0 * more as f32;
+        let row = Row { plane: Plane::of(piece, start), ends: [low, low + f64::from(wide)] };
+        let partings = touch::partings(contacts, &row).into_iter();
+        let partings = partings.map(|parting| ((parting.split - low) as f32, parting)).collect();
+        Self { height, wide, partings, parts: Vec::new() }
+    }
+
+    /// Los huecos que hay a la altura `y` si la fila está `open` abierta, de 0 a 1.
+    fn parts(&mut self, y: f32, open: f32) -> &[Part] {
+        let known = self.parts.iter().position(|(at, _)| *at == [y, open]);
+        let n = known.unwrap_or_else(|| {
+            let mut parts: Vec<Part> = Vec::new();
+            let height = self.height + f64::from(y);
+            for (split, parting) in &self.partings {
+                let shown = (1.0 - open) * parting.shown(height);
+                if shown < 0.001 {
+                    // Está muy por encima o muy por debajo.
+                    continue;
+                }
+                let rest = slid(*split, *split, [0.0, self.wide], open);
+                let from = [false, true].map(|to_left| {
+                    let side = |other: f32| if *split == other { to_left } else { *split > other };
+                    parts.iter().fold(rest, |at, (other, gap)| gap.part(at, side(*other)))
+                });
+                // Si alguien más la ha corrido ya por ahí, solo hace falta lo que falte. La que le ha echado
+                // encima la devuelve según lo que se le note.
+                let missing = |shift: f32, moved: f32| (shift - moved.max(shown * moved)).max(0.0);
+                let [right, left] = parting.shifts(height).map(|n| n * (1.0 - open));
+                let shifts = [missing(right, rest - from[0]), missing(left, from[1] - rest)];
+                parts.push((*split, Gap::new(from, shifts, [from[0], self.wide - from[1]], parting.reach)));
+            }
+            self.parts.push(([y, open], parts));
+            self.parts.len() - 1
+        });
+        &self.parts[n].1
+    }
+}
+
+/// Dónde queda, solo por lo abierta que está la fila que va de `low` a `high`, el punto `x` de un trozo que
+/// tiene el centro en `middle`. Cada mitad de la fila va hacia su lado y acaba dentro de su montón.
+fn slid(x: f32, middle: f32, [low, high]: [f32; 2], open: f32) -> f32 {
+    if open <= 0.0 {
+        return x;
+    }
+    let half = (high - low) / 2.0;
+    let fold = if half > 8.0 { cloth::WIDE } else { cloth::NARROW };
+    let end = if high - middle < half { high } else { low };
+    end + (1.0 + open * (fold / half - 1.0)) * (x - end)
+}
+
 /// Cómo queda la tela de una pieza en un fotograma.
 #[derive(Clone, Debug)]
 pub struct Shape {
@@ -355,7 +435,7 @@ impl Shape {
         whole: &Whole,
         wind: &Wind,
         moment: &Moment,
-        contacts: &[touch::Contact],
+        mut opening: Option<&mut Opening>,
     ) -> Self {
         let Place { piece, left, right, above, .. } = place;
         let (facing, hang) = (piece.facing, piece.hang);
@@ -374,32 +454,31 @@ impl Shape {
             return shape;
         }
 
-        // Los extremos de la fila.
-        let (low, high) = (-16.0 * right as f32, 16.0 + 16.0 * left as f32);
-        let ends = [low, high].map(|x| corner[0] + f64::from(x));
-        let mut near: Vec<(f32, Parting)> = touch::partings(contacts, &Row { plane: Plane::of(&piece, pos), ends })
-            .into_iter()
-            .map(|parting| ((parting.split - corner[0]) as f32, parting))
-            .collect();
-        touch::keep_near(&mut near, [0.0, 16.0]);
-        let shifts = |parting: &Parting, y: f32| parting.shifts(corner[2] + f64::from(y)).map(|n| n * shut);
-        shape.fine = near.iter().any(|(_, parting)| {
-            [0.0, 8.0, 16.0].into_iter().any(|y| shifts(parting, y).into_iter().any(|shift| shift > 0.03))
-        });
-        let levels = shape.sheet(true).levels();
-        if shape.fine {
-            for (level, y) in levels.iter().enumerate() {
-                for (split, parting) in &near {
-                    // Si alguien más la ha corrido ya por ahí, solo hace falta lo que falte.
-                    let rest = shape.slid(*split, *split);
-                    let from = [false, true].map(|to_left| shape.point(*split, to_left, level));
-                    let [right, left] = shifts(parting, *y);
-                    let shifts = [right - (rest - from[0]), left - (from[1] - rest)].map(|shift| shift.max(0.0));
-                    let gap = Gap::new(from, shifts, [from[0] - low, high - from[1]], parting.reach());
-                    shape.parts[level].push((*split, gap));
+        // Dónde empieza la pieza en su fila, y los huecos que mueven su tela.
+        let start = 16.0 * right as f32;
+        if let Some(opening) = &mut opening {
+            shape.fine = true;
+            for (level, y) in shape.sheet(true).levels().iter().enumerate() {
+                let mut edges = [shape.slid(0.0, 1.0), shape.slid(16.0, 15.0)];
+                for (split, gap) in opening.parts(*y, open) {
+                    let (split, gap) = (split - start, gap.seen_from(start));
+                    if let Some(pulled) = gap.pull(edges, split) {
+                        edges = pulled;
+                        shape.parts[level].push((split, gap));
+                    }
                 }
             }
+            shape.fine = shape.parts.iter().flatten().any(|(_, gap)| gap.shift() > 0.03);
+            if !shape.fine {
+                shape.parts = [const { Vec::new() }; 3];
+            }
         }
+        let levels = shape.sheet(true).levels();
+        let partings = opening.map_or(&[][..], |opening| &opening.partings);
+        let near = || {
+            let partings = partings.iter().map(|(split, parting)| (split - start, parting));
+            partings.filter(|(split, parting)| split + parting.reach > 0.0 && split - parting.reach < 16.0)
+        };
 
         // Lejos el viento ya no se nota. Se mira en las cuatro esquinas, que son también las de las de
         // al lado.
@@ -426,10 +505,16 @@ impl Shape {
                 }
             }
             let bar = corner[2] + f64::from(y + below);
-            for (n, depth) in depths.iter_mut().enumerate() {
-                // Varios a la vez no se la llevan más lejos que el que más.
-                let pushes = near.iter().map(|(split, parting)| parting.push(2.0 * n as f32 - split, below, bar));
-                let (back, ahead) = pushes.fold((0.0f32, 0.0f32), |most, push| (most.0.min(push), most.1.max(push)));
+            // Varios a la vez no se la llevan más lejos que el que más.
+            let mut most = [(0.0f32, 0.0f32); EDGES];
+            for (split, parting) in near() {
+                let push = parting.push(below, bar);
+                for (n, (back, ahead)) in most.iter_mut().enumerate() {
+                    let push = push * parting.near(2.0 * n as f32 - split);
+                    (*back, *ahead) = (back.min(push), ahead.max(push));
+                }
+            }
+            for (depth, (back, ahead)) in depths.iter_mut().zip(most) {
                 *depth += shut * (back + ahead);
             }
             if hang == Hang::Wall {
@@ -468,25 +553,9 @@ impl Shape {
             .map(move |(_, at_left)| (fold, fold.pose(at_left, open)))
     }
 
-    /// Dónde queda, solo por lo abierta que está, el punto `x` de un trozo que tiene el centro en
-    /// `middle`. La mitad de la fila va hacia cada lado y acaba dentro de su montón.
+    /// Dónde queda, solo por lo abierta que está, el punto `x` de un trozo que tiene el centro en `middle`.
     fn slid(&self, x: f32, middle: f32) -> f32 {
-        if self.open <= 0.0 {
-            return x;
-        }
-        let width = (self.left + self.right + 1) as f32;
-        let fold = if width > 1.0 { cloth::WIDE } else { cloth::NARROW };
-        let from_left = 16.0 * self.left as f32 + 16.0 - middle;
-        let end = if from_left < 8.0 * width { 16.0 * self.left as f32 + 16.0 } else { -16.0 * self.right as f32 };
-        let scale = 1.0 + self.open * (fold / (8.0 * width) - 1.0);
-        end + scale * (x - end)
-    }
-
-    /// Dónde queda el punto de la tela que en reposo está en `x`. Si es justo por donde se abre, el del lado
-    /// que va hacia x = 16 cuando `to_left`.
-    fn point(&self, x: f32, to_left: bool, level: usize) -> f32 {
-        let side = |split: f32| if x == split { to_left } else { x > split };
-        self.parts[level].iter().fold(self.slid(x, x), |at, (split, gap)| gap.part(at, side(*split)))
+        slid(x, middle, [-16.0 * self.right as f32, 16.0 + 16.0 * self.left as f32], self.open)
     }
 }
 
@@ -594,7 +663,8 @@ mod tests {
                     strips.push((from, to));
                 }
             }
-            strips.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            // Por el centro: el borde de una sin ancho y el de la que la sigue solo difieren en el redondeo.
+            strips.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
             strips
         }
     }
@@ -693,6 +763,32 @@ mod tests {
             }
         }
         holes
+    }
+
+    #[test]
+    fn the_cloth_never_jumps_when_someone_leaves() {
+        for (apart, higher) in [(0.3, 0.0), (0.6, 0.0), (1.0, 0.0), (-0.5, 1.2), (0.4, 2.0), (-0.8, 2.6)] {
+            let mut scene = Scene::new([5, 5], Facing::North, Hang::Center);
+            let stays = walker(2.3, 0.5);
+            let people = [stays, Walker { id: 2, feet: [2.3 + apart, higher, 0.5], ..stays }];
+            let mut last: Vec<(f64, f64)> = Vec::new();
+            for frame in 0..220 {
+                // Primero se va uno y después el otro.
+                let here = [60, 130].iter().filter(|leaves| frame < **leaves).count();
+                let shapes = scene.frame(0.5 * f64::from(frame), &people[..here]);
+                let strips = (0..5).flat_map(|row| [0.0, 8.0, 13.9].map(|y| scene.strips(&shapes, row, y)));
+                let strips: Vec<(f64, f64)> = strips.flatten().collect();
+                if frame > 40 {
+                    for (now, then) in strips.iter().zip(&last) {
+                        // Las que cambian de lado casi no tienen ancho.
+                        let thin = (now.1 - now.0).max(then.1 - then.0) < 1.0;
+                        let by = (now.0 - then.0).abs().max((now.1 - then.1).abs());
+                        assert!(by < 2.5 || thin, "a {apart} y {higher}, fotograma {frame}: {then:?} {now:?}");
+                    }
+                }
+                last = strips;
+            }
+        }
     }
 
     #[test]
