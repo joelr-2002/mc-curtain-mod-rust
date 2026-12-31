@@ -1,0 +1,7 @@
+{
+  "ambientocclusion": false,
+  "textures": {
+    "particle": "cortinas:block/magenta_curtain_hem"
+  },
+  "elements": []
+}

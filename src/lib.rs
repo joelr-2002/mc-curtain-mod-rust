@@ -218,7 +218,13 @@ impl BlockPart for CurtainPart {
             read(&facts, event.state).is_some_and(|new| new.moving && old.is_none_or(|old| old.open != new.open))
         };
         let pos = cell(event.pos);
-        if starts || lock(&self.wake).fresh.contains(&pos) {
+        let mut wake = lock(&self.wake);
+        if starts {
+            wake.slides(pos);
+        }
+        let ends = starts || wake.fresh.contains(&pos);
+        drop(wake);
+        if ends {
             level.schedule_block_tick(pos, event.state.block(), motion::TICKS);
         }
         Flow::Continue

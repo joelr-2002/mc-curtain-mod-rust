@@ -1,8 +1,19 @@
 {
   "multipart": [
     {
+      "when": {
+        "hang": "wall"
+      },
       "apply": {
-        "model": "cortinas:block/red/crumbs"
+        "model": "cortinas:block/red/crumbs_wall"
+      }
+    },
+    {
+      "when": {
+        "hang": "center"
+      },
+      "apply": {
+        "model": "cortinas:block/red/crumbs_center"
       }
     },
     {

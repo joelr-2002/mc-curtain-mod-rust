@@ -5,6 +5,7 @@
 //! solo la suelta (con la propiedad `moving`) donde alguien la puede ver.
 
 use crate::curtain::{Curtain, Pos};
+use crate::motion;
 use crate::quality::Level;
 use crate::{Act, Look, Served, lock};
 use mod_api::{BlockKey, ServerHost};
@@ -30,6 +31,8 @@ pub struct Wake {
     /// Las piezas quietas a las que se les acaba de cambiar el dibujo. Se sueltan un momento, porque el juego
     /// solo rehace la malla del terreno, que es donde lo llevan, cuando cambia el bloque.
     pub fresh: BTreeSet<Pos>,
+    /// Las que se están abriendo o cerrando, y desde qué tick. Hasta que acaben no se recogen.
+    sliding: BTreeMap<Pos, u32>,
 }
 
 /// Lo que se sabe de un nivel.
@@ -46,6 +49,11 @@ struct Around {
 }
 
 impl Wake {
+    /// La pieza de `pos` empieza a abrirse o a cerrarse.
+    pub fn slides(&mut self, pos: Pos) {
+        self.sliding.insert(pos, self.tick);
+    }
+
     /// Si hay algún jugador cerca de `pos`.
     pub fn is_near(&self, dimension: &str, pos: Pos) -> bool {
         self.cloth > Level::Minimal
@@ -60,18 +68,23 @@ impl Around {
         self.players.iter().map(to).min().unwrap_or(i32::MAX)
     }
 
+    /// Lo lejos que está `pos` de la cabeza del jugador más cercano, al cuadrado.
+    fn far(&self, [x, y, z]: Pos) -> i64 {
+        let to = |player: &Pos| [player[0] - x, player[1] + 1 - y, player[2] - z].map(|n| i64::from(n).pow(2)).iter().sum();
+        self.players.iter().map(to).min().unwrap_or(i64::MAX)
+    }
+
     /// De las piezas cerradas `closed`, las que tienen que estar sueltas.
     fn chosen(&self, closed: impl Iterator<Item = Pos>) -> BTreeSet<Pos> {
         let (reach, most) = (self.cloth.reach(), self.cloth.most());
         if most == 0 {
             return BTreeSet::new();
         }
-        // Las que ya lo están llevan ventaja: así no se sueltan y se recogen a cada paso.
-        let mut near: Vec<(i32, Pos)> = closed
-            .map(|pos| (self.away(pos).saturating_sub(if self.loose.contains(&pos) { SLACK } else { 0 }), pos))
-            .filter(|(away, _)| *away <= reach)
-            .collect();
+        // Las que ya lo están se recogen más lejos: así no se sueltan y se recogen a cada paso.
+        let reaches = |pos: &Pos| self.away(*pos) <= reach + if self.loose.contains(pos) { SLACK } else { 0 };
+        let mut near: Vec<(i64, Pos)> = closed.filter(reaches).map(|pos| (self.far(pos), pos)).collect();
         if near.len() > most {
+            // Si no caben todas, las más cercanas, sin que quede ninguna quieta entre ellas.
             near.select_nth_unstable(most);
             near.truncate(most);
         }
@@ -85,7 +98,7 @@ pub fn look(wake: &Mutex<Wake>, host: &mut dyn ServerHost, blocks: &[BlockKey], 
     let players = host.players().server_players();
     // Con más gente, cada uno ve la suya a su manera.
     let cloth = if players.len() > 1 { Level::Full } else { own };
-    let mut levels = {
+    let (mut levels, sliding) = {
         let mut wake = lock(wake);
         wake.tick = wake.tick.wrapping_add(1);
         if !wake.tick.is_multiple_of(EVERY) {
@@ -93,7 +106,9 @@ pub fn look(wake: &Mutex<Wake>, host: &mut dyn ServerHost, blocks: &[BlockKey], 
         }
         wake.cloth = cloth;
         // Cambiar un bloque vuelve a llamar al mod: mientras tanto no puede estar cerrado.
-        std::mem::take(&mut wake.levels)
+        let tick = wake.tick;
+        wake.sliding.retain(|_, since| tick.wrapping_sub(*since) <= motion::TICKS as u32);
+        (std::mem::take(&mut wake.levels), wake.sliding.clone())
     };
     levels.values_mut().for_each(|level| level.players.clear());
     for player in players {
@@ -108,14 +123,14 @@ pub fn look(wake: &Mutex<Wake>, host: &mut dyn ServerHost, blocks: &[BlockKey], 
         };
         let mut level = Served { host, level };
         renew(&mut level, around, blocks);
-        settle(&mut level, around);
+        settle(&mut level, around, &sliding);
         !around.players.is_empty()
     });
     lock(wake).levels = levels;
 }
 
-/// Suelta y recoge lo que haga falta en un nivel.
-fn settle(level: &mut Served<'_>, around: &mut Around) {
+/// Suelta y recoge lo que haga falta en un nivel, menos las que aún se están cerrando.
+fn settle(level: &mut Served<'_>, around: &mut Around, sliding: &BTreeMap<Pos, u32>) {
     let mut cells = around.loose.clone();
     for player in &around.players {
         let reach = around.cloth.reach();
@@ -129,7 +144,7 @@ fn settle(level: &mut Served<'_>, around: &mut Around) {
     let chosen = around.chosen(closed.keys().copied());
     for (pos, piece) in closed {
         let moving = chosen.contains(&pos);
-        if piece.moving != moving {
+        if piece.moving != moving && !sliding.contains_key(&pos) {
             level.change(pos, Curtain { moving, ..piece });
         }
     }
@@ -221,11 +236,18 @@ mod tests {
     #[test]
     fn only_the_nearest_ones_are_loose() {
         let closed = || (0..30).flat_map(|x| (0..30).map(move |y| [x, y, 3]));
-        for (cloth, away) in [(Level::Full, 20), (Level::Reduced, 11)] {
+        for (cloth, away) in [(Level::Full, 23), (Level::Reduced, 13)] {
             let level = Around { cloth, ..around(&[[0, 0, 0]], &[]) };
             let chosen = level.chosen(closed());
             assert_eq!(chosen.len(), cloth.most());
             assert!(chosen.iter().all(|pos| level.away(*pos) <= away));
+            // Las que se quedan quietas están todas más lejos.
+            let last = chosen.iter().map(|pos| level.far(*pos)).max().unwrap();
+            assert!(closed().filter(|pos| !chosen.contains(pos)).all(|pos| level.far(pos) >= last));
+            // Y si se anda junto a la tela, las de antes no les quitan el sitio.
+            let from = Around { loose: chosen, ..Around { cloth, ..around(&[[9, 0, 1]], &[]) } };
+            let anew = Around { cloth, ..around(&[[9, 0, 1]], &[]) };
+            assert_eq!(from.chosen(closed()), anew.chosen(closed()));
         }
     }
 }

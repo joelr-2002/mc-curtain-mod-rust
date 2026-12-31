@@ -20,6 +20,14 @@ const LINGER: f64 = 3.0;
 const LOOK: f64 = 40.0;
 const EASE: f32 = 20.0;
 
+/// Desde qué distancia no hace falta que se apague el viento, en bloques, y los que gana en cada tick cuando ya
+/// no hay ninguna quieta tan cerca.
+const FREE: f64 = 64.0;
+const SPREAD: f64 = 0.2;
+
+/// Las piezas que tiene que haber sueltas a cada lado de quien la aparta, y las que tiene que haber encima.
+const ROOM: [i32; 2] = [3, 4];
+
 /// Las piezas de las que se recuerda el sitio, como mucho.
 const REMEMBERED: usize = 8192;
 
@@ -63,11 +71,21 @@ struct Whole {
     exposure: Exposure,
     /// Lo que ya se nota el viento, de 0 a 1.
     wind: f32,
+    /// A cuántos bloques de la cámara tiene que haberse apagado: antes de la primera pieza quieta, para que no
+    /// se vea un corte entre ella y las que se mueven.
+    free: f64,
     /// Cuándo se miró por última vez.
     looked: f64,
     /// Si falta alguna pieza por cargar o ha cambiado algo: hay que medirla otra vez.
     partial: bool,
     changed: bool,
+}
+
+impl Whole {
+    /// Hasta dónde se nota el viento en ella, cuando en las demás se nota hasta `sight`.
+    fn sight(&self, [near, far]: [f64; 2]) -> [f64; 2] {
+        [near.min(self.free / 2.0), far.min(self.free)]
+    }
 }
 
 /// Lo que hace falta saber de un fotograma.
@@ -174,12 +192,19 @@ impl Stage {
         let now = moment.now;
         self.slides.retain(|_, slide| now < slide.end && now > slide.start - 2.0);
         self.resting.retain(|_, since| now < *since + LINGER && now > *since - 2.0);
-        for whole in self.wholes.values_mut() {
+        // De una cortina enorme solo se sueltan las piezas más cercanas. Dónde está la primera de las quietas.
+        let mut still: BTreeMap<u32, f64> = BTreeMap::new();
+        for (pos, place) in self.places.iter().filter(|(_, place)| !place.piece.moving) {
+            let nearest = still.entry(place.whole).or_insert(FREE);
+            *nearest = nearest.min(away(moment.camera, *pos));
+        }
+        for (id, whole) in &mut self.wholes {
             let step = ticks / EASE;
             whole.wind += (whole.exposure.wind - whole.wind).clamp(-step, step);
+            whole.free = (whole.free + SPREAD * f64::from(ticks)).min(still.get(id).copied().unwrap_or(FREE));
         }
         let places = &self.places;
-        self.touch.advance(walkers, ticks / 20.0, |walker| rows(places, walker));
+        self.touch.advance(walkers, ticks / 20.0, |walker| rows(places, &still, walker));
         self.openings.clear();
         self.last = Some((moment, Wind::at(moment.time / 20.0, moment.rain, moment.thunder)));
         self.busy = false;
@@ -253,7 +278,8 @@ impl Stage {
         let found = curtain::pieces(room, pos, piece);
         // Si ya se movía, sigue como estaba.
         let old: BTreeSet<u32> = found.iter().filter_map(|(pos, _)| Some(self.places.get(pos)?.whole)).collect();
-        let wind = old.iter().filter_map(|whole| self.wholes.remove(whole)).map(|whole| whole.wind).fold(0.0, f32::max);
+        let old = old.iter().filter_map(|whole| self.wholes.remove(whole)).map(|whole| (whole.wind, whole.free));
+        let (wind, free) = old.fold((0.0, FREE), |all, one| (one.0.max(all.0), one.1.min(all.1)));
 
         let id = self.next;
         self.next = self.next.wrapping_add(1);
@@ -286,7 +312,7 @@ impl Stage {
         let exposure = Exposure::of(&pieces, piece.facing, piece.hang, room);
         self.zones.extend(pieces.iter().copied().map(zone));
         self.places.append(&mut places);
-        self.wholes.insert(id, Whole { pieces, exposure, wind, looked: time, partial, changed: false });
+        self.wholes.insert(id, Whole { pieces, exposure, wind, free, looked: time, partial, changed: false });
     }
 }
 
@@ -295,8 +321,24 @@ fn zone(pos: Pos) -> Pos {
     pos.map(|n| n.div_euclid(ZONE))
 }
 
-/// Las filas de tela que `walker` tiene al alcance: una por plano.
-fn rows(places: &BTreeMap<Pos, Place>, walker: &Walker) -> Vec<Row> {
+/// Los bloques que hay de `camera` al bloque de `pos`, por lo menos.
+fn away(camera: [f64; 3], pos: Pos) -> f64 {
+    let to = [0, 1, 2].map(|n| f64::from(pos[n]) + 0.5 - camera[n]);
+    (to.iter().map(|n| n * n).sum::<f64>().sqrt() - 0.75f64.sqrt()).max(0.0)
+}
+
+/// Si cerca de la pieza de `pos` hay alguna quieta en su cortina: la tela no se puede apartar entera.
+fn is_held(places: &BTreeMap<Pos, Place>, pos: Pos, place: &Place) -> bool {
+    let left = place.piece.facing.turned(1).normal();
+    let [beside, above] = ROOM;
+    let near = (-beside..=beside).flat_map(|n| (-1..=above).map(move |y| (n, y)));
+    let near = near.map(|(n, y)| [pos[0] + n * left[0], pos[1] + y, pos[2] + n * left[2]]);
+    near.filter_map(|pos| places.get(&pos)).any(|other| other.whole == place.whole && !other.piece.moving)
+}
+
+/// Las filas de tela que `walker` tiene al alcance: una por plano. `still` son las cortinas que tienen alguna
+/// pieza quieta.
+fn rows(places: &BTreeMap<Pos, Place>, still: &BTreeMap<u32, f64>, walker: &Walker) -> Vec<Row> {
     let cells = |n: usize, low: f64, high: f64| {
         (walker.feet[n] + low).floor() as i32..=(walker.feet[n] + high).floor() as i32
     };
@@ -309,6 +351,9 @@ fn rows(places: &BTreeMap<Pos, Place>, walker: &Walker) -> Vec<Row> {
             let Some(place) = places.get(&pos).filter(|place| place.piece.moving) else {
                 continue;
             };
+            if still.contains_key(&place.whole) && is_held(places, pos, place) {
+                continue;
+            }
             let plane = Plane::of(&place.piece, pos);
             let start = cloth::corner(plane.facing, pos)[0];
             let row = Row {
@@ -475,21 +520,21 @@ impl Shape {
         }
         let levels = shape.sheet(true).levels();
         let partings = opening.map_or(&[][..], |opening| &opening.partings);
-        let near = || {
+        let pushing = || {
             let partings = partings.iter().map(|(split, parting)| (split - start, parting));
             partings.filter(|(split, parting)| split + parting.reach > 0.0 && split - parting.reach < 16.0)
         };
 
         // Lejos el viento ya no se nota. Se mira en las cuatro esquinas, que son también las de las de
         // al lado.
-        let blown = whole.wind * shut;
+        let (blown, near) = (whole.wind * shut, whole.sight(moment.sight));
         let sight = |x: f32, y: f32| {
             let (turn, by) = cloth::turn(facing);
             let (sin, cos) = turn.sin_cos();
             let z = cloth::axis(hang);
             let local = [x * cos + z * sin + by[0], y, z * cos - x * sin + by[2]];
             let point = [0, 1, 2].map(|n| f64::from(pos[n]) + f64::from(local[n]) / 16.0);
-            wind::in_sight(point, moment.camera, moment.sight)
+            wind::in_sight(point, moment.camera, near)
         };
         let seen = if blown > 0.0 { [16.0, 0.0].map(|y| [0.0, 16.0].map(|x| sight(x, y))) } else { [[0.0; 2]; 2] };
         let windy = blown > 0.0 && seen.iter().flatten().any(|n| *n > 0.0);
@@ -507,7 +552,7 @@ impl Shape {
             let bar = corner[2] + f64::from(y + below);
             // Varios a la vez no se la llevan más lejos que el que más.
             let mut most = [(0.0f32, 0.0f32); EDGES];
-            for (split, parting) in near() {
+            for (split, parting) in pushing() {
                 let push = parting.push(below, bar);
                 for (n, (back, ahead)) in most.iter_mut().enumerate() {
                     let push = push * parting.near(2.0 * n as f32 - split);
@@ -626,6 +671,14 @@ mod tests {
         fn set(&mut self, clock: f64, open: bool, moving: bool) {
             for (pos, piece) in &mut self.cells {
                 let old = std::mem::replace(piece, Curtain { open, moving, ..*piece });
+                self.stage.change(*pos, clock, Some(old), Some(*piece));
+            }
+        }
+
+        /// Deja quietas las que están a `far` bloques o más de la primera.
+        fn hold(&mut self, clock: f64, far: i32) {
+            for (pos, piece) in self.cells.iter_mut().filter(|(pos, _)| pos[0].abs() >= far) {
+                let old = std::mem::replace(piece, Curtain { moving: false, ..*piece });
                 self.stage.change(*pos, clock, Some(old), Some(*piece));
             }
         }
@@ -763,6 +816,38 @@ mod tests {
             }
         }
         holes
+    }
+
+    #[test]
+    fn nothing_moves_beside_the_ones_that_stay_still() {
+        for (facing, hang) in [(Facing::North, Hang::Center), (Facing::South, Hang::Wall)] {
+            let mut scene = Scene::new([12, 3], facing, hang);
+            scene.outside = true;
+            let side = f64::from(facing.turned(1).normal()[0]);
+            let far = |pos: Pos| if side < 0.0 { -pos[0] } else { pos[0] };
+            let near = Walker { id: 7, ..walker(0.5 + 1.5 * side, 0.5) };
+            let (mut blown, mut parted) = (0.0f32, 0);
+            for frame in 0..400 {
+                if frame == 100 {
+                    scene.hold(200.0, 8);
+                }
+                // Uno pasa por donde se mueve entera y otro junto a las quietas.
+                let walkers = [near, walker(0.5 + 6.5 * side, 0.5)];
+                let shapes = scene.frame(2.0 * f64::from(frame), if frame < 200 { &[] } else { &walkers });
+                for (pos, shape) in shapes.iter().filter(|_| frame > 100) {
+                    let levels = shape.sheet(true).levels().len();
+                    let last = shape.depths[..levels].iter().map(|depths| depths[EDGES - 1].abs()).fold(0.0, f32::max);
+                    match far(*pos) {
+                        0 => blown = blown.max(last),
+                        1 | 2 => parted += i32::from(shape.fine),
+                        5..=7 => assert!(!shape.fine, "{facing:?} {hang:?} {frame} {pos:?}"),
+                        _ => {}
+                    }
+                    assert!(far(*pos) < 7 || last < 0.001, "{facing:?} {hang:?} {frame} {pos:?}: {last}");
+                }
+            }
+            assert!(blown > 0.5 && parted > 100, "{facing:?} {hang:?}: {blown} {parted}");
+        }
     }
 
     #[test]

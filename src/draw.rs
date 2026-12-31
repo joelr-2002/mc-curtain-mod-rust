@@ -456,7 +456,7 @@ impl View {
             // Mientras se abre, la que le llega de los dos lados.
             Hang::Center if open => {
                 let (own, beside) = (at(pos), at(side.step(pos)));
-                [0, 1].map(|n| own[n].max(beside[n].saturating_sub(1)))
+                [0, 1].map(|n| own[n].max(beside[n]))
             }
             Hang::Wall if front => at(pos),
             // Dentro del bloque no hay luz: cada cara tiene la de su lado.
@@ -474,6 +474,11 @@ impl View {
             middle.clamp((16 * own[n]).saturating_sub(BLEND), 16 * own[n] + BLEND)
         });
         let light = sky | (block << 8);
+        if open {
+            // Al cerrarse ya no vale.
+            self.lights.remove(&(pos, front));
+            return light;
+        }
         if self.lights.len() > REMEMBERED {
             self.lights.clear();
         }

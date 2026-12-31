@@ -394,7 +394,9 @@ def write_models():
                     write_json(blocks / color / ("gathered_%s_%s_%s.json" % (where, row, hang)), {
                         "parent": "%s:block/template/gathered_%s_%s_%s" % (ID, where, row, hang),
                         "textures": {"particle": folded, "cloth": folded, "tie": ID + ":block/curtain_tie"}})
-        write_json(blocks / color / "crumbs.json", {"textures": {"particle": cloth("", "single")}, "elements": []})
+        crumbs = {"particle": cloth("", "single")}
+        write_json(blocks / color / "crumbs_wall.json", {"textures": crumbs, "elements": []})
+        write_json(blocks / color / "crumbs_center.json", model([], crumbs))
         write_json(ASSETS / "models" / "item" / (color + "_curtain.json"), {
             "parent": "minecraft:item/generated",
             "textures": {"layer0": "%s:item/%s_curtain" % (ID, color)}})
@@ -404,8 +406,11 @@ def write_models():
 
 def write_blockstates():
     for color in COLORS:
-        # Nada que ver: de aqui salen los trozos de tela que saltan al romperla.
-        parts = [{"apply": {"model": "%s:block/%s/crumbs" % (ID, color)}}]
+        # Nada que ver: de aqui salen los trozos de tela que saltan al romperla. Es la primera, y el juego
+        # alumbra las demas como ella: si cuelga en medio de un hueco, sin oclusion, para que cada cara lleve
+        # la luz de su lado y no la del bloque, que esta a oscuras.
+        parts = [{"when": {"hang": hang}, "apply": {"model": "%s:block/%s/crumbs_%s" % (ID, color, hang)}}
+                 for hang in HANGS]
 
         def part(when, name, facing):
             apply = {"model": "%s:block/%s" % (ID, name)}
