@@ -5,12 +5,13 @@
 //! solo la suelta (con la propiedad `moving`) donde alguien la puede ver.
 
 use crate::curtain::{Curtain, Pos};
+use crate::hide::{Players, Sheets};
 use crate::motion;
 use crate::quality::Level;
 use crate::{Act, Look, Served, lock};
-use mod_api::{BlockKey, ServerHost};
+use mod_api::{BlockKey, EntityRef, ServerHost};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Cada cuánto se mira, en ticks.
 const EVERY: u32 = 10;
@@ -40,7 +41,8 @@ pub struct Wake {
 struct Around {
     /// Lo que se mueve la tela.
     cloth: Level,
-    /// Dónde están los jugadores.
+    /// Los jugadores, y dónde están.
+    who: Vec<EntityRef>,
     players: Vec<Pos>,
     /// Las piezas con la tela suelta.
     loose: BTreeSet<Pos>,
@@ -93,8 +95,9 @@ impl Around {
 }
 
 /// Suelta la tela de las cortinas que tienen a alguien cerca y recoge la de las demás. `blocks` son los
-/// de las cortinas, y `own` lo que se mueve la tela para quien tiene aquí mismo su partida.
-pub fn look(wake: &Mutex<Wake>, host: &mut dyn ServerHost, blocks: &[BlockKey], own: Level) {
+/// de las cortinas, y `own` lo que se mueve la tela para quien tiene aquí mismo su partida. Da los jugadores con
+/// las cortinas cerradas que hay alrededor, o nada en los ticks en los que no toca mirar.
+pub fn look(wake: &Mutex<Wake>, host: &mut dyn ServerHost, blocks: &[BlockKey], own: Level) -> Option<Players> {
     let players = host.players().server_players();
     // Con más gente, cada uno ve la suya a su manera.
     let cloth = if players.len() > 1 { Level::Full } else { own };
@@ -102,7 +105,7 @@ pub fn look(wake: &Mutex<Wake>, host: &mut dyn ServerHost, blocks: &[BlockKey], 
         let mut wake = lock(wake);
         wake.tick = wake.tick.wrapping_add(1);
         if !wake.tick.is_multiple_of(EVERY) {
-            return;
+            return None;
         }
         wake.cloth = cloth;
         // Cambiar un bloque vuelve a llamar al mod: mientras tanto no puede estar cerrado.
@@ -110,30 +113,39 @@ pub fn look(wake: &Mutex<Wake>, host: &mut dyn ServerHost, blocks: &[BlockKey], 
         wake.sliding.retain(|_, since| tick.wrapping_sub(*since) <= motion::TICKS as u32);
         (std::mem::take(&mut wake.levels), wake.sliding.clone())
     };
-    levels.values_mut().for_each(|level| level.players.clear());
+    for level in levels.values_mut() {
+        level.who.clear();
+        level.players.clear();
+    }
     for player in players {
         if let (Some(dimension), Some(at)) = (player.dimension(host), player.entity().position(host)) {
-            levels.entry(dimension.to_string()).or_default().players.push(at.map(|n| n.floor() as i32));
+            let level = levels.entry(dimension.to_string()).or_default();
+            level.who.push(player.entity());
+            level.players.push(at.map(|n| n.floor() as i32));
         }
     }
     levels.values_mut().for_each(|level| level.cloth = cloth);
+    let mut hidden = Players::new();
     levels.retain(|dimension, around| {
         let Some(level) = host.level(dimension) else {
             return false;
         };
         let mut level = Served { host, level };
         renew(&mut level, around, blocks);
-        settle(&mut level, around, &sliding);
+        let sheets = Arc::new(settle(&mut level, around, &sliding));
+        hidden.extend(around.who.iter().map(|who| (*who, sheets.clone())));
         !around.players.is_empty()
     });
     lock(wake).levels = levels;
+    Some(hidden)
 }
 
-/// Suelta y recoge lo que haga falta en un nivel, menos las que aún se están cerrando.
-fn settle(level: &mut Served<'_>, around: &mut Around, sliding: &BTreeMap<Pos, u32>) {
+/// Suelta y recoge lo que haga falta en un nivel, menos las que aún se están cerrando. Da todas las cerradas:
+/// se buscan igual de lejos se mueva lo que se mueva la tela, porque también esconden.
+fn settle(level: &mut Served<'_>, around: &mut Around, sliding: &BTreeMap<Pos, u32>) -> Sheets {
     let mut cells = around.loose.clone();
     for player in &around.players {
-        let reach = around.cloth.reach();
+        let reach = Level::Full.reach();
         let (low, high) = (player.map(|n| n - reach), player.map(|n| n + reach + 1));
         let found = level.level.block_entities(level.host, low, high).unwrap_or_default();
         cells.extend(found.into_iter().filter(|found| found.id == KIND).map(|found| found.pos));
@@ -142,6 +154,7 @@ fn settle(level: &mut Served<'_>, around: &mut Around, sliding: &BTreeMap<Pos, u
     let pieces = cells.into_iter().filter_map(|pos| Some((pos, level.piece(pos)?)));
     let closed: BTreeMap<Pos, Curtain> = pieces.filter(|(_, piece)| !piece.open).collect();
     let chosen = around.chosen(closed.keys().copied());
+    let sheets = Sheets::new(closed.iter().map(|(pos, piece)| (*pos, *piece)));
     for (pos, piece) in closed {
         let moving = chosen.contains(&pos);
         if piece.moving != moving && !sliding.contains_key(&pos) {
@@ -149,6 +162,7 @@ fn settle(level: &mut Served<'_>, around: &mut Around, sliding: &BTreeMap<Pos, u
         }
     }
     around.loose = chosen;
+    sheets
 }
 
 /// Las cortinas que se colocaron con una versión anterior del mod no tienen entidad de bloque, y la

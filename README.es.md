@@ -30,6 +30,12 @@ Puedes atravesar una cortina cerrada, y también los animales, los monstruos y t
 
 ![Una vaca aparta una cortina roja cerrada al cruzarla](docs/vaca.jpg)
 
+## Te esconden de los monstruos
+
+Los monstruos no te ven a través de una cortina cerrada, así que ni van a por ti ni te disparan. El que ya te estaba persiguiendo sigue tres segundos más y luego lo deja, salvo que atraviese la cortina y te vuelva a ver.
+
+Si le haces daño a un monstruo desde detrás de la cortina, sabe dónde estás durante los quince segundos siguientes. A los wardens, que no ven, no los engaña.
+
 ## Se mueven con el viento
 
 Las cortinas se mecen en el exterior y cerca de las aberturas que dan a él. La lluvia y las tormentas las mueven con más fuerza.

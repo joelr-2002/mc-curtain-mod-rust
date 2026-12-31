@@ -30,6 +30,12 @@ You can walk through a closed curtain, and so can animals, monsters, and anythin
 
 ![A cow parts a closed red curtain as it walks through](docs/vaca.jpg)
 
+## They hide you from monsters
+
+Monsters can't see you through a closed curtain, so they won't come for you or shoot at you. One that is already chasing you keeps coming for three more seconds, then gives up, unless it gets through the curtain and sees you again.
+
+Hurt a monster from behind the curtain and it knows where you are for the next fifteen seconds. Wardens are blind, so curtains don't fool them.
+
 ## They move with the wind
 
 Curtains sway outdoors and near openings to the outside. Rain and thunder make them sway harder.

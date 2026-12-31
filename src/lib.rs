@@ -4,7 +4,8 @@
 //! La tela que se mueve la dibuja `draw.rs`, con la forma que dan `motion.rs` (cómo se corre),
 //! `touch.rs` (cómo se aparta al paso de quien la cruza) y `wind.rs` a los trozos de `cloth.rs`. Qué
 //! cortinas la tienen suelta lo decide el servidor, en `wake.rs`, y cuánto se mueve según el ordenador,
-//! `quality.rs`. Los dibujos de los estandartes están en `design.rs`.
+//! `quality.rs`. Los dibujos de los estandartes están en `design.rs`, y lo que esconde de los monstruos
+//! una cortina cerrada, en `hide.rs`.
 //!
 //! Los bloques se declaran en `data/cortinas/horizon/block/`, que escribe
 //! `tools/generar_recursos.py`.
@@ -12,6 +13,7 @@ mod cloth;
 mod curtain;
 mod design;
 mod draw;
+mod hide;
 mod motion;
 mod png;
 mod quality;
@@ -22,12 +24,13 @@ mod wind;
 use curtain::{Curtain, Facing, Placement, Pos, World};
 use design::Design;
 use draw::{ClothPart, DARTS, GHOSTS, Kinds, Still, View};
+use hide::Hide;
 use mod_api::{
     self, AddSectionGeometryEvent, BlockClick, BlockDropsEvent, BlockFace, BlockKey, BlockMetadata, BlockPart, BlockPos, BlockState,
     BlockStates, BlockUpdateFlags, CanBeConnectedToEvent, ClientBlockChangedEvent, ClientHost, ClientLevelUnloadEvent,
     ClientTickPostEvent, Components, Direction, EntityTypeKey, FireOddsEvent, Flow, Hooks, Host, HostBlockStates,
-    HostSide, InteractionResult, IsPathfindableEvent, ItemKey, ItemStack, LevelHost, LevelRef, LevelTicksHost,
-    LevelWriteHost, LightLayer, MirrorEvent, NeighborChangedV2Event, OnPlaceEvent, PathComputationType,
+    HostSide, InteractionResult, IsPathfindableEvent, ItemKey, ItemStack, LevelHost, LevelRef, LevelRandomHost,
+    LevelTicksHost, LevelWriteHost, LightLayer, LivingChangeTargetEvent, LivingDamagePostEvent, MirrorEvent, NeighborChangedV2Event, OnPlaceEvent, PathComputationType,
     PlacementSource, Registrar, RegistrationContext, RotateEvent, ServerHost, ServerStoppedEvent, ServerTickEvent,
     ServerTickPhase, SetPlacedByEvent, SettingSpec, SoundSource, StateForPlacementEvent, StructureMirror, StructureRotation,
     TickBlockEvent, UpdateShapeEvent, UseItemOnBlockEvent, UsePhase, WorldgenHost,
@@ -50,6 +53,9 @@ struct Mod {
     view: Arc<Mutex<View>>,
     /// Las que tienen la tela suelta, en el servidor.
     wake: Arc<Mutex<Wake>>,
+    /// Los monstruos que van a por alguien, y la especie que no ve.
+    hide: Mutex<Hide>,
+    blind: OnceLock<EntityTypeKey>,
     /// Lo que se mueve la tela para quien juega aquí. Si además lleva la partida, el servidor lo sabe.
     own: Mutex<Level>,
 }
@@ -67,6 +73,7 @@ impl Hooks for Mod {
         };
         let (ghosts, darts) = (kinds(&GHOSTS), kinds(&DARTS));
         let kinds = Kinds { player: registrar.entity_type_key("minecraft:player"), ghosts, darts };
+        let _ = self.blind.set(registrar.entity_type_key("minecraft:warden"));
         let names = COLORS.map(|color| format!("{color}_curtain"));
         let blocks = names.each_ref().map(|name| registrar.block_key(&format!("cortinas:{name}")));
         let _ = self.items.set(names.each_ref().map(|name| registrar.item_key(&format!("cortinas:{name}"))));
@@ -111,8 +118,24 @@ impl Hooks for Mod {
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
         if let (ServerTickPhase::ServerTickEnd { .. }, Some(blocks)) = (&event.phase, self.blocks.get()) {
             let own = *lock(&self.own);
-            wake::look(&self.wake, host, blocks, own);
+            let players = wake::look(&self.wake, host, blocks, own);
+            hide::follow(&self.hide, host, players, self.blind.get().copied());
         }
+    }
+
+    /// Un monstruo va a por alguien, o sigue yendo. A quien está detrás de una cortina cerrada no lo ve.
+    fn living_change_target(&self, host: &dyn Host, event: &mut LivingChangeTargetEvent<'_>) -> Flow {
+        let mob = (event.mob, event.is_brain);
+        if let Some(prey) = *event.new_target
+            && !hide::allows(&self.hide, host, mob, prey, self.blind.get().copied())
+        {
+            *event.new_target = None;
+        }
+        Flow::Continue
+    }
+
+    fn living_damage_post(&self, _: &mut dyn LevelRandomHost, event: &mut LivingDamagePostEvent<'_>) {
+        lock(&self.hide).hit(event.entity as u32, event.source.causing as u32);
     }
 
     /// La pieza que cae al quedarse sin sujeción o que empuja un pistón también suelta su dibujo: ahí el
@@ -138,6 +161,7 @@ impl Hooks for Mod {
 
     fn server_stopped(&self, _: &mut dyn ServerHost, _: &mut ServerStoppedEvent) {
         *lock(&self.wake) = Wake::default();
+        *lock(&self.hide) = Hide::default();
     }
 
     /// Un clic en cualquier bloque, en el cliente y en el servidor. Se atiende aquí y no en la
