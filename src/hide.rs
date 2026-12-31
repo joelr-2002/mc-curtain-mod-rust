@@ -1,13 +1,14 @@
 //! Detrás de una cortina cerrada no te ven los monstruos.
 //!
 //! Para el juego la tela no tapa la vista, porque se puede cruzar. Aquí se mira si alguna pieza cerrada corta
-//! la línea que va de los ojos del monstruo a los del jugador. Si la corta, no puede ir a por él; y si ya lo
-//! perseguía, aún recuerda un momento dónde estaba, como cuando lo pierde de vista detrás de una pared.
+//! la línea que va de los ojos del monstruo a los del jugador. Si la corta, no puede ir a por él, y va a por otro
+//! que sí vea; y si ya lo perseguía, aún recuerda un momento dónde estaba, como cuando lo pierde de vista detrás
+//! de una pared.
 
 use crate::cloth;
 use crate::curtain::{Curtain, Pos};
 use crate::lock;
-use mod_api::{EntityRef, EntityTypeKey, Host, LivingRef, MobRef, ServerHost};
+use mod_api::{EntityRef, EntityTypeKey, GameMode, Host, LivingRef, MobRef, ServerHost};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -19,6 +20,31 @@ const GRUDGE: u64 = 300;
 
 /// Los bloques que se siguen de una mirada. Ningún monstruo ve tan lejos.
 const FAR: usize = 256;
+
+/// Los que no ven: a ellos no los engaña ninguna cortina.
+pub const BLIND: [&str; 1] = ["warden"];
+
+/// Los que van a por cualquier jugador que vean. Los demás tienen sus motivos para ir a por uno, como que los haya
+/// mirado o les haya pegado, y no se les puede mandar a por otro.
+pub const HUNTERS: [&str; 26] = [
+    "blaze", "bogged", "cave_spider", "creeper", "endermite", "evoker", "frostbite", "hoglin", "husk", "illusioner",
+    "parched", "piglin_brute", "pillager", "ravager", "silverfish", "skeleton", "spider", "stray", "vex",
+    "vindicator", "witch", "wither", "wither_skeleton", "zoglin", "zombie", "zombie_villager",
+];
+
+/// Los que también, pero solo lo buscan a su altura.
+pub const LEVEL: [&str; 4] = ["ghast", "magma_cube", "shulker", "slime"];
+
+/// Los bloques que buscan esos hacia arriba y hacia abajo.
+const HEIGHT: f64 = 4.0;
+
+/// Las especies de `BLIND`, `HUNTERS` y `LEVEL`.
+#[derive(Debug, Default)]
+pub struct Monsters {
+    pub blind: Vec<EntityTypeKey>,
+    pub hunters: Vec<EntityTypeKey>,
+    pub level: Vec<EntityTypeKey>,
+}
 
 /// Los jugadores, con las cortinas cerradas de su nivel.
 pub type Players = Vec<(EntityRef, Arc<Sheets>)>;
@@ -97,6 +123,12 @@ impl Hide {
         self.players.iter().find(|(player, _)| player.id() == prey).map(|(_, sheets)| sheets.clone())
     }
 
+    /// Los demás jugadores del nivel de `prey`, que comparten sus cortinas `sheets`.
+    fn beside(&self, prey: u32, sheets: &Arc<Sheets>) -> Vec<EntityRef> {
+        let same = |(player, theirs): &&(EntityRef, Arc<Sheets>)| player.id() != prey && Arc::ptr_eq(theirs, sheets);
+        self.players.iter().filter(same).map(|(player, _)| *player).collect()
+    }
+
     /// El monstruo `mob` sabe dónde está `prey`, y lo recuerda durante `ticks`.
     fn notice(&mut self, mob: u32, prey: u32, ticks: u64) {
         let until = self.tick + ticks;
@@ -118,40 +150,95 @@ impl Hide {
     }
 }
 
-/// Si una cortina cerrada le tapa `prey` a `mob`. A `blind`, que no ve, no lo engaña ninguna.
-fn is_hidden(host: &dyn Host, sheets: &Sheets, mob: EntityRef, prey: EntityRef, blind: Option<EntityTypeKey>) -> bool {
+/// Si una cortina cerrada le tapa `prey` a `mob`.
+fn is_hidden(host: &dyn Host, sheets: &Sheets, mob: EntityRef, prey: EntityRef, monsters: &Monsters) -> bool {
     !sheets.0.is_empty()
         && mob.eye_position(host).zip(prey.eye_position(host)).is_some_and(|(from, to)| sheets.cut(from, to))
-        && (blind.is_none() || mob.kind(host) != blind)
+        && !mob.kind(host).is_some_and(|kind| monsters.blind.contains(&kind))
 }
 
-/// Si el monstruo `mob` puede ir a por `prey`: porque lo ve, o porque aún recuerda dónde estaba.
-pub fn allows(
+/// Lo lejos que está `to` de `from`, si no pasa de `range` ni queda a más de `height` hacia arriba o hacia abajo.
+fn reach(from: [f64; 3], to: [f64; 3], range: f64, height: f64) -> Option<f64> {
+    let way: [f64; 3] = std::array::from_fn(|n| to[n] - from[n]);
+    let far = way.iter().map(|n| n * n).sum::<f64>().sqrt();
+    (far <= range && way[1].abs() <= height).then_some(far)
+}
+
+/// El jugador más cercano de `players` que ve el monstruo `mob`, si es de los que van a por cualquiera y aún no va
+/// a por nadie.
+fn nearest(
+    host: &dyn Host,
+    sheets: &Sheets,
+    mob: MobRef,
+    players: &[EntityRef],
+    monsters: &Monsters,
+) -> Option<LivingRef> {
+    if players.is_empty() || mob.target(host).is_some() {
+        return None;
+    }
+    let kind = mob.entity().kind(host)?;
+    let height = if monsters.level.contains(&kind) { HEIGHT } else { f64::INFINITY };
+    if height.is_infinite() && !monsters.hunters.contains(&kind) {
+        return None;
+    }
+    let (from, looks) = (mob.entity().position(host)?, host.living(mob.entity())?);
+    let range = looks.attribute_value(host, "minecraft:follow_range")?;
+    let mut near: Vec<(f64, LivingRef)> = players
+        .iter()
+        .filter_map(|player| {
+            // Agachado se le ve de menos lejos.
+            let sneaks = player.is_shift_key_down(host) == Some(true);
+            let far = reach(from, player.position(host)?, if sneaks { range * 0.8 } else { range }, height)?;
+            let living = host.living(*player)?;
+            let mode = living.player(host)?.game_mode(host)?;
+            let plays = matches!(mode, GameMode::Survival | GameMode::Adventure) && living.alive(host) == Some(true);
+            (plays && player.is_invisible(host) == Some(false)).then_some((far, living))
+        })
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.into_iter().map(|(_, living)| living).find(|living| {
+        looks.has_line_of_sight(host, living.entity()) == Some(true)
+            && !is_hidden(host, sheets, mob.entity(), living.entity(), monsters)
+    })
+}
+
+/// A por quién va el monstruo `mob` cuando quiere ir a por `prey`: a por ese, si lo ve o aún recuerda dónde estaba;
+/// y si se lo tapa una cortina, a por otro jugador que sí vea, o a por nadie.
+pub fn aim(
     hide: &Mutex<Hide>,
     host: &dyn Host,
     (mob, brain): (MobRef, bool),
     prey: LivingRef,
-    blind: Option<EntityTypeKey>,
-) -> bool {
-    let (id, prey) = (mob.entity().id(), prey.entity());
-    let Some(sheets) = lock(hide).sheets(prey.id()) else {
-        return true;
+    monsters: &Monsters,
+) -> Option<LivingRef> {
+    let (id, wanted) = (mob.entity().id(), prey.entity());
+    let Some(sheets) = lock(hide).sheets(wanted.id()) else {
+        return Some(prey);
     };
-    let hidden = is_hidden(host, &sheets, mob.entity(), prey, blind);
+    let hidden = is_hidden(host, &sheets, mob.entity(), wanted, monsters);
+    let recalls = hidden && lock(hide).recalls(id, wanted.id());
+    let seen = if !hidden {
+        Some(prey)
+    } else if recalls {
+        None
+    } else {
+        let others = lock(hide).beside(wanted.id(), &sheets);
+        nearest(host, &sheets, mob, &others, monsters)
+    };
     let mut hide = lock(hide);
-    if !hidden {
-        hide.notice(id, prey.id(), MEMORY);
+    if let Some(seen) = seen {
+        hide.notice(id, seen.entity().id(), MEMORY);
     }
-    let recalls = hide.recalls(id, prey.id());
-    if let Some(hunt) = hide.hunts.get_mut(&id).filter(|_| recalls) {
+    let target = seen.or(recalls.then_some(prey));
+    if let Some(hunt) = hide.hunts.get_mut(&id).filter(|_| target.is_some()) {
         hunt.mob = Some((mob, brain));
     }
-    recalls
+    target
 }
 
 /// Pasa un tick. Cuando se acaba de mirar dónde está cada uno, `players`, se comprueba también a quién ven
-/// los monstruos que ya van a por alguien: no todos vuelven a preguntarlo.
-pub fn follow(hide: &Mutex<Hide>, host: &mut dyn ServerHost, players: Option<Players>, blind: Option<EntityTypeKey>) {
+/// los monstruos que ya van a por alguien, porque no todos vuelven a preguntarlo.
+pub fn follow(hide: &Mutex<Hide>, host: &mut dyn ServerHost, players: Option<Players>, monsters: &Monsters) {
     let (tick, players, hunts) = {
         let mut hide = lock(hide);
         hide.tick += 1;
@@ -168,7 +255,7 @@ pub fn follow(hide: &Mutex<Hide>, host: &mut dyn ServerHost, players: Option<Pla
             mob.target(host).is_some_and(|target| target.entity().id() == prey.id())
         });
         if let Some(((mob, _), (prey, sheets))) = chase
-            && !is_hidden(host, sheets, mob.entity(), *prey, blind)
+            && !is_hidden(host, sheets, mob.entity(), *prey, monsters)
         {
             lock(hide).notice(id, hunt.prey, MEMORY);
         } else if tick >= hunt.until || prey.is_none() {
@@ -250,6 +337,35 @@ mod tests {
         assert!(!hide.recalls(7, 2), "a otro no lo ha visto");
         hide.tick += 1;
         assert!(!hide.recalls(7, 1));
+    }
+
+    #[test]
+    fn it_looks_for_others_only_within_its_reach() {
+        let from = [0.5, 64.0, 0.5];
+        assert_eq!(reach(from, [3.5, 64.0, 4.5], 16.0, f64::INFINITY), Some(5.0));
+        assert_eq!(reach(from, [3.5, 64.0, 4.5], 4.9, f64::INFINITY), None, "está demasiado lejos");
+        assert_eq!(reach(from, [0.5, 58.0, 0.5], 16.0, f64::INFINITY), Some(6.0));
+        assert_eq!(reach(from, [0.5, 58.0, 0.5], 16.0, HEIGHT), None, "está demasiado abajo");
+        assert_eq!(reach(from, [f64::NAN; 3], 16.0, HEIGHT), None);
+    }
+
+    #[test]
+    fn the_others_are_those_of_the_same_level() {
+        let player = |id| EntityRef::new(mod_api::WorldEpoch::new(1), id);
+        let (here, there) = (Arc::<Sheets>::default(), Arc::<Sheets>::default());
+        let players = vec![(player(1), here.clone()), (player(2), there.clone()), (player(3), here.clone())];
+        let hide = Hide { players, ..Hide::default() };
+        assert_eq!(hide.beside(1, &here), [player(3)]);
+        assert!(hide.beside(2, &there).is_empty(), "en su nivel está a solas");
+    }
+
+    #[test]
+    fn every_monster_is_in_one_list() {
+        let mut names = [&BLIND[..], &HUNTERS, &LEVEL].concat();
+        let all = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), all);
     }
 
     #[test]

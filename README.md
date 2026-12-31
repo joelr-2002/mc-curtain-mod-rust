@@ -32,7 +32,7 @@ You can walk through a closed curtain, and so can animals, monsters, and anythin
 
 ## They hide you from monsters
 
-Monsters can't see you through a closed curtain, so they won't come for you or shoot at you. One that is already chasing you keeps coming for three more seconds, then gives up, unless it gets through the curtain and sees you again.
+Monsters can't see you through a closed curtain, so they won't come for you or shoot at you. If someone else is in plain sight, most of them go for that person instead. One that is already chasing you keeps coming for three more seconds, then gives up, unless it gets through the curtain and sees you again.
 
 Hurt a monster from behind the curtain and it knows where you are for the next fifteen seconds. Wardens are blind, so curtains don't fool them.
 

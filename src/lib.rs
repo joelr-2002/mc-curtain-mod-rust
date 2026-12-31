@@ -24,7 +24,7 @@ mod wind;
 use curtain::{Curtain, Facing, Placement, Pos, World};
 use design::Design;
 use draw::{ClothPart, DARTS, GHOSTS, Kinds, Still, View};
-use hide::Hide;
+use hide::{BLIND, HUNTERS, Hide, LEVEL, Monsters};
 use mod_api::{
     self, AddSectionGeometryEvent, BlockClick, BlockDropsEvent, BlockFace, BlockKey, BlockMetadata, BlockPart, BlockPos, BlockState,
     BlockStates, BlockUpdateFlags, CanBeConnectedToEvent, ClientBlockChangedEvent, ClientHost, ClientLevelUnloadEvent,
@@ -53,9 +53,9 @@ struct Mod {
     view: Arc<Mutex<View>>,
     /// Las que tienen la tela suelta, en el servidor.
     wake: Arc<Mutex<Wake>>,
-    /// Los monstruos que van a por alguien, y la especie que no ve.
+    /// Los monstruos que van a por alguien, y las especies que hay que distinguir.
     hide: Mutex<Hide>,
-    blind: OnceLock<EntityTypeKey>,
+    monsters: OnceLock<Monsters>,
     /// Lo que se mueve la tela para quien juega aquí. Si además lleva la partida, el servidor lo sabe.
     own: Mutex<Level>,
 }
@@ -72,8 +72,9 @@ impl Hooks for Mod {
             names.iter().map(|name| registrar.entity_type_key(&format!("minecraft:{name}"))).collect()
         };
         let (ghosts, darts) = (kinds(&GHOSTS), kinds(&DARTS));
+        let monsters = Monsters { blind: kinds(&BLIND), hunters: kinds(&HUNTERS), level: kinds(&LEVEL) };
+        let _ = self.monsters.set(monsters);
         let kinds = Kinds { player: registrar.entity_type_key("minecraft:player"), ghosts, darts };
-        let _ = self.blind.set(registrar.entity_type_key("minecraft:warden"));
         let names = COLORS.map(|color| format!("{color}_curtain"));
         let blocks = names.each_ref().map(|name| registrar.block_key(&format!("cortinas:{name}")));
         let _ = self.items.set(names.each_ref().map(|name| registrar.item_key(&format!("cortinas:{name}"))));
@@ -119,17 +120,16 @@ impl Hooks for Mod {
         if let (ServerTickPhase::ServerTickEnd { .. }, Some(blocks)) = (&event.phase, self.blocks.get()) {
             let own = *lock(&self.own);
             let players = wake::look(&self.wake, host, blocks, own);
-            hide::follow(&self.hide, host, players, self.blind.get().copied());
+            hide::follow(&self.hide, host, players, self.monsters.get_or_init(Monsters::default));
         }
     }
 
-    /// Un monstruo va a por alguien, o sigue yendo. A quien está detrás de una cortina cerrada no lo ve.
+    /// Un monstruo va a por alguien, o sigue yendo. A quien está detrás de una cortina cerrada no lo ve, y se busca
+    /// a otro.
     fn living_change_target(&self, host: &dyn Host, event: &mut LivingChangeTargetEvent<'_>) -> Flow {
-        let mob = (event.mob, event.is_brain);
-        if let Some(prey) = *event.new_target
-            && !hide::allows(&self.hide, host, mob, prey, self.blind.get().copied())
-        {
-            *event.new_target = None;
+        if let Some(prey) = *event.new_target {
+            let monsters = self.monsters.get_or_init(Monsters::default);
+            *event.new_target = hide::aim(&self.hide, host, (event.mob, event.is_brain), prey, monsters);
         }
         Flow::Continue
     }

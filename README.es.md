@@ -32,7 +32,7 @@ Puedes atravesar una cortina cerrada, y también los animales, los monstruos y t
 
 ## Te esconden de los monstruos
 
-Los monstruos no te ven a través de una cortina cerrada, así que ni van a por ti ni te disparan. El que ya te estaba persiguiendo sigue tres segundos más y luego lo deja, salvo que atraviese la cortina y te vuelva a ver.
+Los monstruos no te ven a través de una cortina cerrada, así que ni van a por ti ni te disparan. Si hay alguien más a la vista, casi todos van a por esa persona. El que ya te estaba persiguiendo sigue tres segundos más y luego lo deja, salvo que atraviese la cortina y te vuelva a ver.
 
 Si le haces daño a un monstruo desde detrás de la cortina, sabe dónde estás durante los quince segundos siguientes. A los wardens, que no ven, no los engaña.
 

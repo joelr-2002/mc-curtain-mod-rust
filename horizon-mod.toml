@@ -1,6 +1,6 @@
 id = "cortinas"
 name = "Cortinas"
-version = "1.0.0"
+version = "1.0.1"
 # Horizon no traduce la ficha de un mod: van los dos idiomas, un párrafo cada uno.
 description = """
 Curtains for windows and doors in all 16 colors. Right-click opens or closes the whole curtain; it also responds to redstone. Right-click one with a banner to give it the banner's design. Monsters can't see you through a closed one.
