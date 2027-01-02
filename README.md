@@ -2,7 +2,7 @@
 
 **English** · [Español](README.es.md)
 
-Curtains for windows and doors in all 16 colors, decorated with your own banners, for [Horizon](https://github.com/horizon-rust/horizon) (Minecraft 26.4 rewritten in Rust).
+Regular and sheer curtains for windows and doors in all 16 colors, decorated with your own banners, for [Horizon](https://github.com/horizon-rust/horizon) (Minecraft 26.4 rewritten in Rust).
 
 ![A red curtain opens, sunlight fills the room, and the curtain closes again](docs/abrir.gif)
 
@@ -13,6 +13,14 @@ Curtains for windows and doors in all 16 colors, decorated with your own banners
 Right-click any piece and the whole curtain slides open or closed, with sound. Click again halfway and it turns back from where it was. Redstone works too: the curtain opens when it gets power and closes when it loses it.
 
 A closed curtain lets no light through, with or without shaders.
+
+## Sheer ones let the light in
+
+Sheer curtains are made of thin, open cloth. Even when one is closed, as much light comes in as without it, and you can see what's on the other side. With shaders, the sun shines through between the threads.
+
+![A room with a closed white sheer curtain across a wide window: the garden shows through it, and filtered sunlight falls on the floor](docs/visillos.jpg)
+
+Otherwise they work like regular curtains: they open the same way, take banner designs, and move with the wind. They won't hide you from monsters, though.
 
 ## They take your banners' designs
 
@@ -52,6 +60,8 @@ How much they move follows your video settings, and eases off if curtains slow t
 
 ![The same 16 curtains, open](docs/colores-abiertas.jpg)
 
+![The 16 sheer curtain colors, closed](docs/visillos-colores.jpg)
+
 ![A room with a light blue curtain open at the window, a red one open at the door, and a white one closed](docs/casa.jpg)
 
 ## How to use them
@@ -62,20 +72,23 @@ How much they move follows your video settings, and eases off if curtains slow t
 | Hang a curtain in the middle of a doorway | Click inside the opening: on a side, the top, or the floor |
 | Make a curtain longer | Click its front with another one of the same color, up to 32 blocks down |
 | Make a curtain wider | Place another one of the same color beside it |
+| Hang a curtain in front of a sheer one | Sneak and click the sheer one with the curtain in your hand |
 | Open or close a curtain | Right-click it, or use redstone |
 | Decorate a curtain | Right-click it with a banner that has a design |
 | Remove the design | Right-click it with a plain banner |
 | Take a curtain down | Break the top piece: everything hanging from it drops, and you get every piece back |
 
-Pieces of the same color that touch become a single curtain, up to 512 pieces.
+Pieces of the same color that touch become a single curtain, up to 512 pieces. Sheer curtains work the same way, but don't join regular ones.
 
 ## Crafting
 
 | Recipe | Makes |
 | --- | --- |
 | 3 sticks in a row, with 3 wool of one color in the row below | 6 curtains of that color |
+| 3 sticks in a row, with 3 string in the row below | 6 white sheer curtains |
 | 8 curtains of any color around 1 dye | 8 curtains of the dye's color |
-| 1 curtain and 1 banner | The curtain with the banner's design (uses up the banner) |
+| 8 sheer curtains of any color around 1 dye | 8 sheer curtains of the dye's color |
+| 1 curtain, regular or sheer, and 1 banner | The curtain with the banner's design (uses up the banner) |
 
 They also have their own tab in the creative inventory. Names and subtitles are in English, Spanish, Portuguese, French, and German.
 
@@ -119,4 +132,4 @@ The mod ends up in `target/horizon-mod/cortinas.hmod`.
 
 ## Credits
 
-The animated images and the ones of the designs and the cow use Fluxxy Shader (Chocapic13' Shaders edit), based on [Bliss](https://github.com/X0nk/Bliss-Shader) by X0nk. The others have no shaders.
+The animated images and the ones of the room with the sheer curtain, the designs, and the cow use Fluxxy Shader (Chocapic13' Shaders edit), based on [Bliss](https://github.com/X0nk/Bliss-Shader) by X0nk. The others have no shaders.

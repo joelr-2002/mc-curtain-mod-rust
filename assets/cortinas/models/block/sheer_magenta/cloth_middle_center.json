@@ -1,0 +1,7 @@
+{
+  "parent": "cortinas:block/template/sheer_middle_center",
+  "textures": {
+    "particle": "cortinas:block/magenta_sheer_curtain",
+    "cloth": "cortinas:block/magenta_sheer_curtain"
+  }
+}

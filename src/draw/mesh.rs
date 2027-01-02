@@ -148,19 +148,21 @@ impl View {
         let (style, at) = (self.style, self.stage.time());
         let mut done = HashMap::new();
         for pos in self.meshes.around(own) {
-            let Some(Some((piece, color))) = self.known.get(&context.level().block_state(pos)).copied() else {
+            let Some(Some((piece, fabric))) = self.known.get(&context.level().block_state(pos)).copied() else {
                 continue;
             };
             let data = context.level().model_data(pos).filter(|_| !piece.moving).cloned();
-            let Some((data, mut painting)) = data.and_then(|data| Some((data.clone(), self.painting(&data, color)?)))
+            let Some((data, mut painting)) = data.and_then(|data| Some((data.clone(), self.painting(&data, fabric)?)))
             else {
                 continue;
             };
             let by = [0, 1, 2].map(|n| (pos[n] - origin[n]) as f32);
             let (shape, tints) = (Shape::resting(piece), shades(piece.facing, style.shaders));
+            // A un visillo cerrado le llega la luz como a una cortina abierta.
+            let lit = Curtain { open: piece.open || fabric.sheer, ..piece };
             let mut quads = Vec::new();
             for front in [true, false] {
-                let light = light(context.level(), pos, piece, front);
+                let light = light(context.level(), pos, lit, front);
                 // Contra una pared no hay quien la vea por detrás, y ahí nunca hay luz.
                 if !front && piece.hang == Hang::Wall && light == [0; 2] {
                     continue;

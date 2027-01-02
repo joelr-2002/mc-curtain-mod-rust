@@ -1,0 +1,26 @@
+{
+  "type": "minecraft:block",
+  "pools": [
+    {
+      "condition": {
+        "type": "minecraft:survives_explosion"
+      },
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "modifier": {
+            "type": "minecraft:copy_components",
+            "source": "block_entity",
+            "include": [
+              "minecraft:banner_patterns",
+              "minecraft:base_color"
+            ]
+          },
+          "name": "cortinas:black_sheer_curtain"
+        }
+      ],
+      "rolls": 1
+    }
+  ],
+  "random_sequence": "cortinas:blocks/black_sheer_curtain"
+}

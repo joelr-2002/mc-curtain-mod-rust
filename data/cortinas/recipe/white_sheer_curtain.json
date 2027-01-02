@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "group": "sheer_curtain",
+  "key": {
+    "|": "minecraft:stick",
+    "#": "minecraft:string"
+  },
+  "pattern": [
+    "|||",
+    "###"
+  ],
+  "result": {
+    "count": 6,
+    "id": "cortinas:white_sheer_curtain"
+  }
+}

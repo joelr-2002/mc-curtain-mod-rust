@@ -2,7 +2,7 @@
 
 [English](README.md) · **Español**
 
-Cortinas para ventanas y puertas en los 16 colores, decoradas con tus propios estandartes, para [Horizon](https://github.com/horizon-rust/horizon) (Minecraft 26.4 reescrito en Rust).
+Cortinas y visillos para ventanas y puertas en los 16 colores, decorados con tus propios estandartes, para [Horizon](https://github.com/horizon-rust/horizon) (Minecraft 26.4 reescrito en Rust).
 
 ![Una cortina roja se abre, el sol llena la sala y la cortina se vuelve a cerrar](docs/abrir.gif)
 
@@ -13,6 +13,14 @@ Cortinas para ventanas y puertas en los 16 colores, decoradas con tus propios es
 Haz clic derecho en cualquier pieza y la cortina entera se desliza, con su sonido. Si vuelves a hacer clic a medio camino, da la vuelta desde donde estaba. También responde a la redstone: se abre al recibir corriente y se cierra al perderla.
 
 Una cortina cerrada no deja pasar nada de luz, con shaders o sin ellos.
+
+## Con visillos, entra la luz
+
+Los visillos son de una tela fina y calada. Aunque estén cerrados, entra la misma luz que sin ellos y se ve lo que hay al otro lado. Con shaders, el sol se cuela entre los hilos.
+
+![Una sala con un visillo blanco cerrado en el ventanal: se ve el jardín a través y el sol cae filtrado en el suelo](docs/visillos.jpg)
+
+Por lo demás, son como las cortinas: se abren igual, llevan diseños de estandartes y se mueven con el viento. Eso sí, un visillo no te esconde de los monstruos.
 
 ## Llevan el diseño de tus estandartes
 
@@ -52,6 +60,8 @@ Cuánto se mueven depende de tus ajustes de vídeo, y se calman si las cortinas 
 
 ![Las mismas 16 cortinas, abiertas](docs/colores-abiertas.jpg)
 
+![Los 16 colores de visillo, cerrados](docs/visillos-colores.jpg)
+
 ![Una sala con una cortina celeste abierta en la ventana, una roja abierta en la puerta y una blanca cerrada](docs/casa.jpg)
 
 ## Cómo se usan
@@ -62,20 +72,23 @@ Cuánto se mueven depende de tus ajustes de vídeo, y se calman si las cortinas 
 | Colgar una cortina en medio de una puerta | Haz clic por dentro del hueco: en un lado, arriba o en el suelo |
 | Hacerla más larga | Haz clic en su frente con otra del mismo color, hasta 32 bloques hacia abajo |
 | Hacerla más ancha | Coloca otra del mismo color al lado |
+| Poner una cortina delante de un visillo | Agáchate y haz clic en el visillo con la cortina en la mano |
 | Abrirla o cerrarla | Haz clic derecho en ella o usa redstone |
 | Decorarla | Haz clic derecho en ella con un estandarte que tenga diseño |
 | Quitarle el diseño | Haz clic derecho en ella con un estandarte liso |
 | Quitarla | Rompe la pieza de arriba: cae todo lo que cuelga de ella y recuperas todas las piezas |
 
-Las piezas del mismo color que se tocan forman una sola cortina, de hasta 512 piezas.
+Las piezas del mismo color que se tocan forman una sola cortina, de hasta 512 piezas. Los visillos se usan igual, pero no se juntan con las cortinas.
 
 ## Cómo se fabrican
 
 | Receta | Da |
 | --- | --- |
 | 3 palos en una fila y 3 lanas de un color en la fila de abajo | 6 cortinas de ese color |
+| 3 palos en una fila y 3 hilos en la fila de abajo | 6 visillos blancos |
 | 8 cortinas de cualquier color alrededor de 1 tinte | 8 cortinas del color del tinte |
-| 1 cortina y 1 estandarte | La cortina con el diseño del estandarte (este se gasta) |
+| 8 visillos de cualquier color alrededor de 1 tinte | 8 visillos del color del tinte |
+| 1 cortina o 1 visillo, y 1 estandarte | La cortina o el visillo con el diseño del estandarte (este se gasta) |
 
 También tienen su propia pestaña en el inventario del modo creativo. Los nombres y los subtítulos están en español, inglés, portugués, francés y alemán.
 
@@ -119,4 +132,4 @@ El mod queda en `target/horizon-mod/cortinas.hmod`.
 
 ## Créditos
 
-Las imágenes animadas, la de los diseños y la de la vaca usan Fluxxy Shader (Chocapic13' Shaders edit), basado en [Bliss](https://github.com/X0nk/Bliss-Shader), de X0nk. Las demás no llevan shaders.
+Las imágenes animadas, la de la sala con visillo, la de los diseños y la de la vaca usan Fluxxy Shader (Chocapic13' Shaders edit), basado en [Bliss](https://github.com/X0nk/Bliss-Shader), de X0nk. Las demás no llevan shaders.

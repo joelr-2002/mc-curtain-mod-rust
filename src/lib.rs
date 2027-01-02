@@ -1,5 +1,8 @@
-//! Cortinas para ventanas y puertas. Aquí solo se habla con el juego: qué piezas forman una
+//! Cortinas y visillos para ventanas y puertas. Aquí solo se habla con el juego: qué piezas forman una
 //! cortina, cómo se coloca y qué mueve un clic se decide en `curtain.rs`.
+//!
+//! Un visillo es una cortina de tela fina, que deja pasar la luz y la vista. Casi todo lo demás es igual, y en
+//! el código solo se distinguen por su [`Fabric`].
 //!
 //! La tela que se mueve la dibuja `draw.rs`, con la forma que dan `motion.rs` (cómo se corre),
 //! `touch.rs` (cómo se aparta al paso de quien la cruza) y `wind.rs` a los trozos de `cloth.rs`. Qué
@@ -44,11 +47,45 @@ const COLORS: [&str; 16] = [
     "blue", "brown", "green", "red", "black",
 ];
 
+/// De qué está hecha una cortina.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fabric {
+    /// Su color, por su número en [`COLORS`].
+    color: usize,
+    /// Si es un visillo.
+    sheer: bool,
+}
+
+impl Fabric {
+    /// Todas: primero las cortinas y luego los visillos.
+    fn all() -> impl Iterator<Item = Self> {
+        [false, true].into_iter().flat_map(|sheer| (0..COLORS.len()).map(move |color| Self { color, sheer }))
+    }
+
+    /// La del bloque o el objeto que se llama `id`, si es de este mod.
+    fn of(id: &str) -> Option<Self> {
+        let name = id.strip_prefix("cortinas:")?.strip_suffix("_curtain")?;
+        let thin = name.strip_suffix("_sheer");
+        let color = COLORS.iter().position(|color| *color == thin.unwrap_or(name))?;
+        Some(Self { color, sheer: thin.is_some() })
+    }
+
+    /// El nombre de su bloque y de su objeto.
+    fn name(self) -> String {
+        format!("{}{}_curtain", COLORS[self.color], if self.sheer { "_sheer" } else { "" })
+    }
+
+    /// La textura de la tela extendida o, si `kind` es `_gathered`, de la recogida, con dobladillo o sin él.
+    fn sprite(self, kind: &str, hem: bool) -> String {
+        format!("cortinas:block/{}{kind}{}", self.name(), if hem { "_hem" } else { "" })
+    }
+}
+
 #[derive(Default)]
 struct Mod {
-    /// El bloque de cada color, y su objeto.
-    blocks: OnceLock<[BlockKey; 16]>,
-    items: OnceLock<[ItemKey; 16]>,
+    /// El bloque de cada tela, y su objeto, en el orden de [`Fabric::all`].
+    blocks: OnceLock<Vec<BlockKey>>,
+    items: OnceLock<Vec<ItemKey>>,
     /// Las cortinas en la pantalla de este jugador.
     view: Arc<Mutex<View>>,
     /// Las que tienen la tela suelta, en el servidor.
@@ -75,13 +112,14 @@ impl Hooks for Mod {
         let monsters = Monsters { blind: kinds(&BLIND), hunters: kinds(&HUNTERS), level: kinds(&LEVEL) };
         let _ = self.monsters.set(monsters);
         let kinds = Kinds { player: registrar.entity_type_key("minecraft:player"), ghosts, darts };
-        let names = COLORS.map(|color| format!("{color}_curtain"));
-        let blocks = names.each_ref().map(|name| registrar.block_key(&format!("cortinas:{name}")));
-        let _ = self.items.set(names.each_ref().map(|name| registrar.item_key(&format!("cortinas:{name}"))));
-        for block in blocks {
-            registrar.block_part(block, CurtainPart { air, wake: self.wake.clone() });
+        let names: Vec<String> = Fabric::all().map(Fabric::name).collect();
+        let blocks: Vec<BlockKey> = names.iter().map(|name| registrar.block_key(&format!("cortinas:{name}"))).collect();
+        let _ = self.items.set(names.iter().map(|name| registrar.item_key(&format!("cortinas:{name}"))).collect());
+        for block in &blocks {
+            registrar.block_part(*block, CurtainPart { air, wake: self.wake.clone() });
         }
-        let cloth = registrar.block_entity_type("cloth").blocks(&names.each_ref().map(String::as_str)).build();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let cloth = registrar.block_entity_type("cloth").blocks(&names).build();
         let part = ClothPart { view: self.view.clone(), kinds };
         registrar.block_entity_part(&cloth, part).expect("el tipo es de este mod");
         let _ = self.blocks.set(blocks);
@@ -119,7 +157,8 @@ impl Hooks for Mod {
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
         if let (ServerTickPhase::ServerTickEnd { .. }, Some(blocks)) = (&event.phase, self.blocks.get()) {
             let own = *lock(&self.own);
-            let players = wake::look(&self.wake, host, blocks, own);
+            // Los visillos son posteriores a la entidad de bloque: no hay ninguno sin la suya.
+            let players = wake::look(&self.wake, host, &blocks[..COLORS.len()], own);
             hide::follow(&self.hide, host, players, self.monsters.get_or_init(Monsters::default));
         }
     }
@@ -144,14 +183,14 @@ impl Hooks for Mod {
         let (Some(blocks), Some(items)) = (self.blocks.get(), self.items.get()) else {
             return Flow::Continue;
         };
-        let Some(color) = blocks.iter().position(|block| *block == event.state.block()) else {
+        let Some(n) = blocks.iter().position(|block| *block == event.state.block()) else {
             return Flow::Continue;
         };
         let data = event.block_entity.and_then(|entity| level.block_entity_data(entity));
         if let Some((design, _)) = data.and_then(|data| Design::read(&data)) {
             for stack in event.drops.iter_mut().map(|drop| &mut drop.stack) {
-                let plain = Design::of_item(stack.components().map(Components::as_nbt), color).is_none();
-                if plain && stack.item() == items[color] {
+                let plain = Design::of_item(stack.components().map(Components::as_nbt), n % COLORS.len()).is_none();
+                if plain && stack.item() == items[n] {
                     let _ = stack.apply_components(&design.components());
                 }
             }
@@ -216,7 +255,7 @@ impl BlockPart for CurtainPart {
     fn set_placed_by(&self, host: &mut dyn ServerHost, event: &mut SetPlacedByEvent<'_>) {
         let signal = event.level.has_neighbor_signal(host, event.pos);
         power(&mut Served { host, level: event.level }, event.pos, signal);
-        let design = event.stack.and_then(|stack| design_of(host, stack, "cortinas:", "_curtain"));
+        let design = event.stack.and_then(|stack| design_of(host, stack, curtain_color));
         hang(host, &self.wake, event.level, event.pos, design.flatten());
     }
 
@@ -339,10 +378,16 @@ impl BlockPart for CurtainPart {
 
 // ------------------------------------------------------------------------------- estados
 
-/// Si `block` es una cortina de cualquier color.
+/// Si `block` es una cortina de cualquier tela.
 fn is_curtain(facts: &BlockStates<'_>, block: BlockKey) -> bool {
     let name = facts.name(block).unwrap_or_default();
     name.strip_prefix("cortinas:").is_some_and(|path| path.ends_with("_curtain"))
+}
+
+/// Si `block` es un visillo.
+fn is_sheer(facts: &BlockStates<'_>, block: BlockKey) -> bool {
+    let name = facts.name(block).unwrap_or_default();
+    Fabric::of(&name).is_some_and(|fabric| fabric.sheer)
 }
 
 fn read(facts: &BlockStates<'_>, state: BlockState) -> Option<Curtain> {
@@ -496,7 +541,7 @@ impl Act for Served<'_> {
     }
 }
 
-/// Un nivel visto desde las cortinas del color de `block`.
+/// Un nivel visto desde las cortinas de la tela de `block`.
 struct Room<'a, L: Look> {
     level: &'a L,
     block: BlockKey,
@@ -555,12 +600,20 @@ fn server_click(host: &mut dyn ServerHost, wake: &Mutex<Wake>, click: &BlockClic
 
 // ------------------------------------------------------------------------------ los dibujos
 
-/// El dibujo de un objeto que se llame como un color entre `space` y `kind`; `Some(None)` si es liso.
-fn design_of(host: &dyn Host, stack: &ItemStack, space: &str, kind: &str) -> Option<Option<Design>> {
-    let id = stack.item().id(host);
-    let name = id.strip_prefix(space)?.strip_suffix(kind)?;
-    let color = COLORS.iter().position(|color| *color == name)?;
+/// El dibujo de un objeto si es de los que conoce `color`, que da el color de cada uno por su nombre;
+/// `Some(None)` si es liso.
+fn design_of(host: &dyn Host, stack: &ItemStack, color: fn(&str) -> Option<usize>) -> Option<Option<Design>> {
+    let color = color(&stack.item().id(host))?;
     Some(Design::of_item(stack.components().map(Components::as_nbt), color))
+}
+
+fn curtain_color(id: &str) -> Option<usize> {
+    Fabric::of(id).map(|fabric| fabric.color)
+}
+
+fn banner_color(id: &str) -> Option<usize> {
+    let name = id.strip_prefix("minecraft:")?.strip_suffix("_banner")?;
+    COLORS.iter().position(|color| *color == name)
 }
 
 /// Pone en la cortina el dibujo del estandarte que se lleva en la mano, que no se gasta; uno liso se lo
@@ -575,7 +628,7 @@ fn dress(
     let Some(stack) = click.stack else {
         return false;
     };
-    let Some(design) = design_of(host, stack, "minecraft:", "_banner") else {
+    let Some(design) = design_of(host, stack, banner_color) else {
         return false;
     };
     let face = match click.hit.face {
@@ -704,7 +757,7 @@ fn unroll(
     player.place_block(host, target.level, pos, state, true).ok()?;
     // Al ponerla así, `set_placed_by` no sabe con qué objeto: si lleva su propio dibujo se le deja, y la
     // cortina que alargaba vuelve a repartirse el suyo sin ella.
-    if let Some(own) = design_of(host, stack, "cortinas:", "_curtain").flatten() {
+    if let Some(own) = design_of(host, stack, curtain_color).flatten() {
         hang(host, wake, target.level, pos, Some(own));
         if let Some(old) = worn(host, target.level, click.pos) {
             hang(host, wake, target.level, click.pos, Some(old));
@@ -745,15 +798,31 @@ fn power(level: &mut impl Act, pos: Pos, signal: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::COLORS;
+    use super::Fabric;
 
-    /// Los colores del código y los del guion que escribe los bloques son los mismos.
+    /// Las telas del código y las del guion que escribe los bloques son las mismas.
     #[test]
-    fn every_color_has_its_block() {
-        let blocks = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/cortinas/horizon/block");
-        for color in COLORS {
-            assert!(blocks.join(format!("{color}_curtain.json")).is_file(), "{color}");
+    fn every_fabric_has_its_block() {
+        let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let blocks = own.join("data/cortinas/horizon/block");
+        for fabric in Fabric::all() {
+            assert!(blocks.join(format!("{}.json", fabric.name())).is_file(), "{fabric:?}");
+            for (kind, hem) in [("", false), ("", true), ("_gathered", false), ("_gathered", true)] {
+                let sprite = fabric.sprite(kind, hem).replace("cortinas:", "");
+                assert!(own.join(format!("assets/cortinas/textures/{sprite}.png")).is_file(), "{sprite}");
+            }
         }
-        assert_eq!(std::fs::read_dir(blocks).unwrap().count(), COLORS.len());
+        assert_eq!(std::fs::read_dir(blocks).unwrap().count(), Fabric::all().count());
+    }
+
+    #[test]
+    fn a_fabric_is_known_by_its_name() {
+        for fabric in Fabric::all() {
+            assert_eq!(Fabric::of(&format!("cortinas:{}", fabric.name())), Some(fabric));
+        }
+        let others = ["minecraft:white_curtain", "cortinas:sheer_curtain", "cortinas:white_sheer", "cortinas:_curtain"];
+        for other in others {
+            assert_eq!(Fabric::of(other), None, "{other}");
+        }
     }
 }

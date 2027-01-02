@@ -14,7 +14,7 @@ use crate::motion::{Moment, Shape, Stage};
 use crate::quality::{self, Graphics, Level, Tuner};
 use crate::touch::{Body, Walker};
 use crate::wind::Around;
-use crate::{COLORS, Look, Room, Shown, lock, read};
+use crate::{Fabric, Look, Room, Shown, lock, read};
 use mod_api::{
     self, BlockEntityCollectComponentsEvent, BlockEntityDataReceivedEvent, BlockEntityEvent, BlockEntityOnLoadEvent,
     BlockEntityPart,
@@ -116,8 +116,8 @@ pub struct View {
     sought: Option<f64>,
     /// La luz de cada pieza, vista por delante o por detrás, y hasta cuándo vale.
     lights: HashMap<(Pos, bool), (u32, f64)>,
-    /// La pieza y el color de cada estado.
-    known: HashMap<BlockState, Option<(Curtain, usize)>>,
+    /// La pieza y la tela de cada estado.
+    known: HashMap<BlockState, Option<(Curtain, Fabric)>>,
     /// Lo que enseña cada estado por cada lado, y con qué recursos del juego se preguntó.
     painted: HashMap<BlockState, Option<BlockSprites>>,
     style: Style,
@@ -135,9 +135,9 @@ type Recipe = (usize, usize, Vec<(String, usize)>);
 
 /// El dibujo de una pieza, ya preparado.
 struct Painting {
-    /// De dónde sale: los datos de su entidad de bloque y el color de la cortina.
+    /// De dónde sale: los datos de su entidad de bloque y la tela de la cortina.
     data: Compound,
-    color: usize,
+    fabric: Fabric,
     window: Window,
     print: Arc<Print>,
     /// Lo que se ve de él en la tela extendida y en la recogida, en el extremo izquierdo o en el derecho.
@@ -163,11 +163,11 @@ impl Painting {
         tile: Option<Tile>,
         put: &mut dyn FnMut(Paint, [[f32; 3]; 4], &Decal),
     ) {
-        let Self { window, print, decals, strips, .. } = self;
+        let Self { fabric, window, print, decals, strips, .. } = self;
         let (angle, at) = cloth::turn(facing);
         let whole = Pose { part: 0, at, turn: [0.0, angle, 0.0], scale: [1.0; 3] }.matrix();
-        let sheet = shape.sheet(front);
-        let hem = if sheet.hem { "_hem" } else { "" };
+        let sheet = sheet(shape, *fabric, front);
+        let white = Fabric { color: 0, ..*fabric };
         let mut stick = |paint: Paint, decals: &[Decal], places: &[Matrix]| {
             for decal in decals {
                 let place = |corner| cloth::apply(&places[decal.patch], corner).map(|n| n / 16.0);
@@ -185,7 +185,7 @@ impl Painting {
                 let seen = decals
                     .entry((None, sheet.index()))
                     .or_insert_with(|| window.decals(print, &sheet.slabs(), Spread::Flat));
-                stick(Paint::Sprite(&format!("cortinas:block/white_curtain{hem}")), seen, &places);
+                stick(Paint::Sprite(&white.sprite("", sheet.hem)), seen, &places);
             }
         }
         for (fold, pose) in shape.folds(front) {
@@ -194,22 +194,22 @@ impl Painting {
                 window.decals(print, &fold.slabs(), Spread::Gathered { left, width: fold.width() })
             });
             let place = cloth::join(whole, pose.matrix());
-            stick(Paint::Sprite(&format!("cortinas:block/white_curtain_gathered{hem}")), seen, &[place]);
+            stick(Paint::Sprite(&white.sprite("_gathered", sheet.hem)), seen, &[place]);
         }
     }
 }
 
 impl View {
-    /// Prepara el dibujo de una pieza de color `color` con esos datos. Devuelve si tiene alguno.
-    fn prepare(&mut self, host: &dyn ClientHost, pos: Pos, data: &Compound, color: usize) -> bool {
+    /// Prepara el dibujo de una pieza de tela `fabric` con esos datos. Devuelve si tiene alguno.
+    fn prepare(&mut self, host: &dyn ClientHost, pos: Pos, data: &Compound, fabric: Fabric) -> bool {
         if design::is_plain(data) {
             return false;
         }
-        if self.paintings.get(&pos).is_some_and(|known| known.color == color && known.data == *data) {
+        if self.paintings.get(&pos).is_some_and(|known| known.fabric == fabric && known.data == *data) {
             return true;
         }
         self.learn(host, data);
-        let Some(painting) = self.painting(data, color) else {
+        let Some(painting) = self.painting(data, fabric) else {
             return false;
         };
         if self.paintings.len() >= PAINTINGS {
@@ -230,10 +230,10 @@ impl View {
         true
     }
 
-    /// El dibujo que llevan esos datos en una pieza de color `color`, si están todos sus patrones.
-    fn painting(&mut self, data: &Compound, color: usize) -> Option<Painting> {
+    /// El dibujo que llevan esos datos en una pieza de tela `fabric`, si están todos sus patrones.
+    fn painting(&mut self, data: &Compound, fabric: Fabric) -> Option<Painting> {
         let (design, cell) = Design::read(data)?;
-        let recipe: Recipe = (color, design.base, design.layers().collect());
+        let recipe: Recipe = (fabric.color, design.base, design.layers().collect());
         let print = match self.prints.get(&recipe) {
             Some(print) => print.clone(),
             None => {
@@ -241,7 +241,7 @@ impl View {
                     recipe.2.iter().map(|(file, color)| Some((self.masks.get(file)?.as_ref(), *color))).collect();
                 // Un patrón que el juego no tiene no pinta nada.
                 let layers: Vec<_> = masks?.into_iter().filter_map(|(mask, color)| Some((mask?, color))).collect();
-                let print = Arc::new(Print::new(color, design.base, &layers));
+                let print = Arc::new(Print::new(fabric.color, design.base, &layers));
                 if self.prints.len() >= PRINTS {
                     self.prints.clear();
                 }
@@ -250,7 +250,7 @@ impl View {
             }
         };
         let (window, decals, strips) = (Window::new(cell), HashMap::new(), HashMap::new());
-        Some(Painting { data: data.clone(), color, window, print, decals, strips })
+        Some(Painting { data: data.clone(), fabric, window, print, decals, strips })
     }
 
     /// Han llegado los datos de la pieza de `pos`: si lleva un dibujo, deja a mano lo que hace falta para
@@ -352,12 +352,11 @@ impl View {
         *self = Self { models, tuner, atlas, level: self.level, ..Self::default() };
     }
 
-    fn piece(&mut self, host: &dyn Host, state: BlockState) -> Option<(Curtain, usize)> {
+    fn piece(&mut self, host: &dyn Host, state: BlockState) -> Option<(Curtain, Fabric)> {
         *self.known.entry(state).or_insert_with(|| {
             let facts = host.block_states();
-            let name = facts.name(state.block()).unwrap_or_default();
-            let color = name.strip_prefix("cortinas:")?.strip_suffix("_curtain")?;
-            Some((read(&facts, state)?, COLORS.iter().position(|own| *own == color)?))
+            let fabric = Fabric::of(&facts.name(state.block()).unwrap_or_default())?;
+            Some((read(&facts, state)?, fabric))
         })
     }
 
@@ -443,7 +442,15 @@ impl View {
 
     /// La luz de la pieza de `pos`, vista por delante o por detrás. Una cara no puede ir de una luz a
     /// otra, y entre dos piezas se vería el corte: las de una misma columna llevan la de en medio.
-    fn light(&mut self, level: &Shown<'_>, pos: Pos, piece: Curtain, front: bool, open: bool, time: f64) -> u32 {
+    fn light(
+        &mut self,
+        level: &Shown<'_>,
+        pos: Pos,
+        (piece, fabric): (Curtain, Fabric),
+        front: bool,
+        open: bool,
+        time: f64,
+    ) -> u32 {
         if let Some((light, until)) = self.lights.get(&(pos, front))
             && time < *until
             && !open
@@ -453,6 +460,9 @@ impl View {
         let at = |pos| [LightLayer::Block, LightLayer::Sky].map(|layer| level.light(layer, pos));
         let side = if front { piece.facing } else { piece.facing.opposite() };
         let lit = |pos: Pos| match piece.hang {
+            // La luz atraviesa un visillo: en su bloque hay, y es la suya. Por detrás de uno de pared, que queda justo
+            // al borde, está más cerca la del bloque siguiente.
+            _ if fabric.sheer && (front || piece.hang == Hang::Center) => at(pos),
             // Mientras se abre, la que le llega de los dos lados.
             Hang::Center if open => {
                 let (own, beside) = (at(pos), at(side.step(pos)));
@@ -536,6 +546,11 @@ impl View {
             event.draw.quad(&face.texture, corners, uv, own.map_or(side.tint, |own| multiply(own, side.tint)));
         }
     }
+}
+
+/// El modelo que le toca a una pieza de tela `fabric`, visto por delante o por detrás.
+fn sheet(shape: &Shape, fabric: Fabric, front: bool) -> Sheet {
+    Sheet { sheer: fabric.sheer, ..shape.sheet(front) }
 }
 
 /// El ancho y el alto de `entity`, en bloques.
@@ -714,7 +729,7 @@ impl BlockEntityPart for ClothPart {
     fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
         let mut view = lock(&self.view);
         let view = &mut *view;
-        let Some((piece, color)) = view.piece(host, event.state) else {
+        let Some((piece, fabric)) = view.piece(host, event.state) else {
             return;
         };
         let (Some(camera), Some(level)) = (host.camera(), host.client_session().client_level()) else {
@@ -731,7 +746,7 @@ impl BlockEntityPart for ClothPart {
             view.restyle(host);
         }
         let pos = event.pos;
-        let is_painted = view.prepare(host, pos, &event.entity.nbt, color);
+        let is_painted = view.prepare(host, pos, &event.entity.nbt, fabric);
         // Si no se mueve, la tela y el dibujo están en la malla del terreno. El dibujo se pone aquí mientras no
         // haya llegado a ella.
         let loose = view.stage.draws(pos, piece);
@@ -748,9 +763,11 @@ impl BlockEntityPart for ClothPart {
             return;
         };
         // Si la tela no se mueve más que al abrirse, vale lo mismo hasta que cambie el bloque o su luz. La
-        // de una que cuelga en medio no se la da su bloque, que está a oscuras.
+        // de una que cuelga en medio no se la da su bloque, que está a oscuras. Lo que se deja puesto lleva las dos
+        // caras, y por los huecos de un visillo se vería también la de atrás.
         let is_calm = view.level == Level::Minimal && !piece.open && shape.open() <= 0.0 && shape.is_still();
-        let kept = piece.hang == Hang::Wall && if loose { is_calm } else { view.meshes.refuses(pos) };
+        let keeps = piece.hang == Hang::Wall && !fabric.sheer;
+        let kept = keeps && if loose { is_calm } else { view.meshes.refuses(pos) };
         if loose && !kept {
             view.loose += if is_painted && (view.style.shaders || shape.open() > 0.0) { DOTTED } else { 1 };
         }
@@ -765,16 +782,17 @@ impl BlockEntityPart for ClothPart {
         let tints: &[(usize, u32)] = if shaders { &[(0, shades[0])] } else { &[(1, shades[0]), (2, shades[1])] };
 
         // Tapa siempre el bloque de detrás y, si cuelga en medio del suyo, también el de delante. Cada cara
-        // se ve solo desde el lado de la cortina, y lleva la luz de ese lado.
+        // se ve solo desde el lado de la cortina, y lleva la luz de ese lado. Un visillo no los tapa.
+        let (covers, cloth) = (loose && !fabric.sheer, (piece, fabric));
         let mut walls = Vec::new();
-        if loose && (kept || depth < 16.0) {
+        if covers && (kept || depth < 16.0) {
             walls.push(piece.facing);
         }
-        if loose && depth > 0.0 && piece.hang == Hang::Center {
+        if covers && depth > 0.0 && piece.hang == Hang::Center {
             walls.push(piece.facing.opposite());
         }
         for toward in walls {
-            let light = view.light(&level, pos, piece, toward == piece.facing, shape.open() > 0.0, glance.time);
+            let light = view.light(&level, pos, cloth, toward == piece.facing, shape.open() > 0.0, glance.time);
             event.draw.set_light(light);
             view.wall(host, &level, event, Wall { toward, tint: tints[0].1, shaders });
         }
@@ -784,12 +802,14 @@ impl BlockEntityPart for ClothPart {
         whole.y_rot = angle;
         let eye = (!kept).then(|| [0, 1, 2].map(|n| (glance.camera[n] - f64::from(pos[n])) as f32));
         for front in sides {
-            let light = view.light(&level, pos, piece, front, shape.open() > 0.0, glance.time);
+            let light = view.light(&level, pos, cloth, front, shape.open() > 0.0, glance.time);
             event.draw.set_light(light);
+            let sheet = sheet(&shape, fabric, front);
             if let Some(painting) = view.paintings.get_mut(&pos).filter(|_| is_painted) {
                 // Lo que se deja puesto no puede depender de una imagen que luego sea la de otra.
                 let tile = (!kept && !shaders && shape.open() < 1.0).then(|| {
-                    let side = Side { front, hem: shape.sheet(front).hem, gain: atlas::gain(piece.facing, shades[0]) };
+                    let gain = atlas::gain(piece.facing, shades[0]);
+                    let side = Side { front, hem: sheet.hem, sheer: sheet.sheer, gain };
                     view.atlas.find(&painting.print, &painting.window, side, glance.time)
                 });
                 painting.each(&shape, (piece.facing, front), tile.flatten(), &mut |paint, corners, decal| {
@@ -809,17 +829,17 @@ impl BlockEntityPart for ClothPart {
             if !loose {
                 continue;
             }
-            let mut parts = vec![PartOverride::new(0, whole, true)];
-            let sheet = shape.sheet(front);
-            if !shape.is_still() {
-                let mut poses = Vec::new();
+            // Quieta, la tela está como en su modelo.
+            let (mut own, mut poses) = (whole, Vec::new());
+            if shape.is_still() {
+                let [x, _, z] = sheet.shift(piece.facing);
+                (own.x, own.z) = (own.x + x, own.z + z);
+            } else {
                 sheet.poses(&shape, &mut poses);
-                parts.extend(poses.iter().map(pose));
             }
-            let sprite = |kind: &str, hem: bool| {
-                format!("cortinas:block/{}_curtain{kind}{}", COLORS[color], if hem { "_hem" } else { "" })
-            };
-            let (extended, gathered) = (sprite("", sheet.hem), sprite("_gathered", sheet.hem));
+            let own = PartOverride::new(0, own, true);
+            let parts: Vec<_> = std::iter::once(own).chain(poses.iter().map(pose)).collect();
+            let (extended, gathered) = (fabric.sprite("", sheet.hem), fabric.sprite("_gathered", sheet.hem));
             let folds: Vec<_> = shape.folds(front).collect();
             for (set, tint) in tints {
                 let Some(models) = view.models.get(*set) else {

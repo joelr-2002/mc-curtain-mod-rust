@@ -42,6 +42,8 @@ COLORS = {
 }
 WOOD = (116, 78, 46)
 ROPE = (206, 166, 84)
+# Las dos telas de cada color: la de las cortinas y la de los visillos, que es fina y deja pasar la luz.
+KINDS = ["", "sheer_"]
 
 FACINGS = ["north", "south", "east", "west"]
 TURN = {"north": 0, "east": 90, "south": 180, "west": 270}
@@ -68,6 +70,11 @@ def number(value):
     """Un entero se escribe sin decimales."""
     value = round(value, 5)
     return int(value) if value == int(value) else value
+
+
+def named(color, kind):
+    """Como se llaman un bloque y su objeto."""
+    return "%s_%scurtain" % (color, kind)
 
 
 # --------------------------------------------------------------------------- texturas
@@ -97,6 +104,39 @@ def cloth_texture(name, color, fold, hem):
     return image
 
 
+# Los pliegues de la tela fina, que se marcan menos, y lo que clarea la luz que la atraviesa.
+SHEER_FOLD = [0.86, 0.90, 1.0, 0.97]
+SHEER_LIGHT = 1.05
+
+
+def sheer_texture(name, color, gathered, hem):
+    """La tela de un visillo, tejida al doble de puntos que la otra. Los huecos son huecos de verdad: lo que es
+    transparente a medias, los shaders lo pintan macizo cuando lo dibuja una entidad de bloque."""
+    rng = random.Random("%s/%s" % (name, "sheer_gathered" if gathered else "sheer"))
+    streak = [rng.uniform(-0.02, 0.02) for _ in range(32)]
+    image = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    for v in range(32):
+        for u in range(32):
+            thread, weft = u % 2 == 0, v % 2 == 0
+            if gathered:
+                tone_of = gathered_tone(u // 2)
+                deep = tone_of < 1.0
+                hole = not (deep or thread or weft)
+                factor = 0.5 + 0.5 * tone_of
+            else:
+                fold = u // 2 % 4
+                # Los pliegues hundidos quedan mas tupidos que los que sobresalen.
+                hole = not (thread or weft) if fold < 2 else thread != weft
+                factor = SHEER_FOLD[fold]
+            factor = SHEER_LIGHT * (factor + streak[u] + rng.uniform(-0.02, 0.02))
+            if hem and v >= 24:
+                hole = False
+                factor *= 1.06 if v < 26 else 0.86
+            if not hole:
+                image.putpixel((u, v), tone(color, factor) + (255,))
+    return image
+
+
 def rod_texture():
     """Filas 0-1 frente, 2-3 arriba, 4-5 abajo, 8-11 remate."""
     rng = random.Random("rod")
@@ -117,8 +157,8 @@ def tie_texture():
     return image
 
 
-def item_texture(color):
-    """Icono plano: barra y dos panos recogidos a los lados."""
+def rod_icon():
+    """El icono de una barra sin nada colgado, y como ponerle un punto."""
     image = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
 
     def put(x, y, rgb):
@@ -130,6 +170,31 @@ def item_texture(color):
     for x in (0, 15):
         put(x, 0, tone(WOOD, 0.95))
         put(x, 3, tone(WOOD, 0.6))
+    return image, put
+
+
+def sheer_item_texture(color):
+    """Icono plano de un visillo: un solo pano corrido, con sus huecos."""
+    image, put = rod_icon()
+    for y in range(3, 15):
+        for x in range(2, 14):
+            fold = (x - 2) % 4
+            if y == 14:
+                factor = 0.86
+            elif fold < 2 or (x + y) % 2:
+                factor = SHEER_FOLD[fold] * (0.92 if y == 3 else 1.0)
+            else:
+                continue
+            put(x, y, tone(color, SHEER_LIGHT * factor))
+    for x in range(2, 14, 4):
+        put(x, 2, tone(color, 1.0))
+        put(x + 1, 2, tone(color, 1.0))
+    return image
+
+
+def item_texture(color):
+    """Icono plano: barra y dos panos recogidos a los lados."""
+    image, put = rod_icon()
     # Ultima columna del pano izquierdo en cada fila; el derecho es su espejo.
     widths = {3: 7, 4: 7, 5: 7, 6: 6, 7: 6, 8: 5, 9: 4, 10: 3, 11: 4, 12: 4, 13: 5, 14: 5}
     folds = {1: 0.80, 2: 1.0, 3: 0.86, 4: 1.04, 5: 0.84, 6: 1.0, 7: 0.80}
@@ -261,8 +326,9 @@ SHADE = [0, 0, 1, 16]
 FRONT = ["north", "west", "east"]
 
 
-def strips(row, dz, count, ahead=()):
-    """Tela ondulada: tiras de dos pixeles que se turnan delante y detras."""
+def strips(row, dz, count, ahead=(), lit=False):
+    """Tela ondulada: tiras de dos pixeles que se turnan delante y detras. Con `lit`, hay luz dentro del bloque y
+    todas las caras toman esa."""
     y0, y1 = heights(row)
     out = []
     for i in range(count):
@@ -270,11 +336,12 @@ def strips(row, dz, count, ahead=()):
         front = i % 2 == 0
         z0 = (13 if front else 14) + dz
         edge = [0, 16 - y1, 1, 16 - y0]
+        behind = ["south"] if front else ["south", "west", "east"]
         out.append(element((x0, y0, z0, x0 + 2, y1, z0 + 1),
                            ["north", "south", "west", "east"] + ends(row), "#cloth",
-                           {"west": edge, "east": edge}, ["south"] if front else ["south", "west", "east"], ahead))
+                           {"west": edge, "east": edge}, () if lit else behind, ahead))
         if row in ("single", "top") and front:
-            out.append(tab(x0, x0 + 2, dz, ahead))
+            out.append(tab(x0, x0 + 2, dz, ahead, lit))
     return out
 
 
@@ -296,12 +363,12 @@ def lining(row, hang):
     return out
 
 
-def tab(x0, x1, dz, ahead=()):
+def tab(x0, x1, dz, ahead=(), lit=False):
     """Presilla que abraza la barra."""
     return element((x0, 13, 12.5 + dz, x1, 15.5, 15.5 + dz),
                    ["north", "south", "west", "east", "up", "down"], "#cloth",
                    {"up": [16 - x1, 0, 16 - x0, 3], "down": [16 - x1, 0, 16 - x0, 3],
-                    "west": [0, 0, 3, 2.5], "east": [0, 0, 3, 2.5]}, ["south"], ahead and ["north"])
+                    "west": [0, 0, 3, 2.5], "east": [0, 0, 3, 2.5]}, () if lit else ["south"], ahead and ["north"])
 
 
 def bundle(row, dz, left, width):
@@ -375,41 +442,47 @@ def write_models():
         for row in ROWS:
             write_json(blocks / "template" / ("cloth_%s_%s.json" % (row, hang)),
                        model(strips(row, dz, 8, ahead) + lining(row, hang)))
+            # Un visillo no lleva forro, y a traves de el entra la luz en su bloque.
+            write_json(blocks / "template" / ("sheer_%s_%s.json" % (row, hang)),
+                       model(strips(row, dz, 8, lit=hang == "center")))
             for where in ("left", "right", "both"):
                 write_json(blocks / "template" / ("gathered_%s_%s_%s.json" % (where, row, hang)),
                            model(gathered(row, dz, where)))
-    for color in COLORS:
-        def cloth(kind, row):
+    for color, kind in itertools.product(COLORS, KINDS):
+        name, own = named(color, kind), blocks / (kind + color)
+
+        def cloth(folds, row):
             hem = "_hem" if row in ("single", "bottom") else ""
-            return "%s:block/%s_curtain%s%s" % (ID, color, kind, hem)
+            return "%s:block/%s%s%s" % (ID, name, folds, hem)
 
         for hang in HANGS:
             for row in ROWS:
                 plain = cloth("", row)
-                write_json(blocks / color / ("cloth_%s_%s.json" % (row, hang)), {
-                    "parent": "%s:block/template/cloth_%s_%s" % (ID, row, hang),
+                write_json(own / ("cloth_%s_%s.json" % (row, hang)), {
+                    "parent": "%s:block/template/%s_%s_%s" % (ID, "sheer" if kind else "cloth", row, hang),
                     "textures": {"particle": plain, "cloth": plain}})
                 for where in ("left", "right", "both"):
                     folded = cloth("_gathered", row)
-                    write_json(blocks / color / ("gathered_%s_%s_%s.json" % (where, row, hang)), {
+                    write_json(own / ("gathered_%s_%s_%s.json" % (where, row, hang)), {
                         "parent": "%s:block/template/gathered_%s_%s_%s" % (ID, where, row, hang),
                         "textures": {"particle": folded, "cloth": folded, "tie": ID + ":block/curtain_tie"}})
         crumbs = {"particle": cloth("", "single")}
-        write_json(blocks / color / "crumbs_wall.json", {"textures": crumbs, "elements": []})
-        write_json(blocks / color / "crumbs_center.json", model([], crumbs))
-        write_json(ASSETS / "models" / "item" / (color + "_curtain.json"), {
+        write_json(own / "crumbs_wall.json", {"textures": crumbs, "elements": []})
+        write_json(own / "crumbs_center.json", model([], crumbs))
+        write_json(ASSETS / "models" / "item" / (name + ".json"), {
             "parent": "minecraft:item/generated",
-            "textures": {"layer0": "%s:item/%s_curtain" % (ID, color)}})
-        write_json(ASSETS / "items" / (color + "_curtain.json"), {
-            "model": {"type": "minecraft:model", "model": "%s:item/%s_curtain" % (ID, color)}})
+            "textures": {"layer0": "%s:item/%s" % (ID, name)}})
+        write_json(ASSETS / "items" / (name + ".json"), {
+            "model": {"type": "minecraft:model", "model": "%s:item/%s" % (ID, name)}})
 
 
 def write_blockstates():
-    for color in COLORS:
+    for color, kind in itertools.product(COLORS, KINDS):
+        own = kind + color
         # Nada que ver: de aqui salen los trozos de tela que saltan al romperla. Es la primera, y el juego
         # alumbra las demas como ella: si cuelga en medio de un hueco, sin oclusion, para que cada cara lleve
         # la luz de su lado y no la del bloque, que esta a oscuras.
-        parts = [{"when": {"hang": hang}, "apply": {"model": "%s:block/%s/crumbs_%s" % (ID, color, hang)}}
+        parts = [{"when": {"hang": hang}, "apply": {"model": "%s:block/%s/crumbs_%s" % (ID, own, hang)}}
                  for hang in HANGS]
 
         def part(when, name, facing):
@@ -428,11 +501,11 @@ def write_blockstates():
                 # Con la tela suelta, el bloque solo tiene la barra: el resto lo dibuja `src/draw.rs`.
                 still = dict(at, moving="false")
                 for row in ROWS:
-                    part(dict(still, open="false", row=row), "%s/cloth_%s_%s" % (color, row, hang), facing)
+                    part(dict(still, open="false", row=row), "%s/cloth_%s_%s" % (own, row, hang), facing)
                     for side, where in (("single", "both"), ("left", "left"), ("right", "right")):
                         part(dict(still, open="true", row=row, side=side),
-                             "%s/gathered_%s_%s_%s" % (color, where, row, hang), facing)
-        write_json(ASSETS / "blockstates" / (color + "_curtain.json"), {"multipart": parts})
+                             "%s/gathered_%s_%s_%s" % (own, where, row, hang), facing)
+        write_json(ASSETS / "blockstates" / (named(color, kind) + ".json"), {"multipart": parts})
 
 
 def write_textures():
@@ -445,9 +518,12 @@ def write_textures():
     for color, rgb in COLORS.items():
         for kind, fold in (("", lambda u: FOLD[u % 4]), ("_gathered", gathered_tone)):
             for hem in (False, True):
-                name = "%s_curtain%s%s.png" % (color, kind, "_hem" if hem else "")
-                cloth_texture(color, rgb, fold, hem).save(blocks / name, optimize=True)
+                end = "%s%s.png" % (kind, "_hem" if hem else "")
+                cloth_texture(color, rgb, fold, hem).save(blocks / (color + "_curtain" + end), optimize=True)
+                sheer = sheer_texture(color, rgb, fold is gathered_tone, hem)
+                sheer.save(blocks / (color + "_sheer_curtain" + end), optimize=True)
         item_texture(rgb).save(items / (color + "_curtain.png"), optimize=True)
+        sheer_item_texture(rgb).save(items / (color + "_sheer_curtain.png"), optimize=True)
     mod_icon().save(ROOT / "icon.png", optimize=True)
 
 
@@ -489,6 +565,13 @@ def shape(hang, opened, row, side):
     return [(0, 0, 0, 16, 16, 1), (0, 0, 15, 16, 16, 16)]
 
 
+def sheer_shape(hang, opened, row, side):
+    """La de un visillo: como no cubre entera ninguna cara, la luz pasa por su bloque como por el aire."""
+    if opened:
+        return outline(hang, True, row, side)
+    return [(0, 0, 12.5 + SHIFT[hang], 16, 16, 15.5 + SHIFT[hang])]
+
+
 def shape_table(properties, boxes):
     """Una tabla de formas: las cajas de cada combinacion de `properties`, giradas hacia su lado."""
     values = {"facing": FACINGS, "hang": HANGS, "open": FLAGS, "row": ROWS, "side": SIDES}
@@ -501,8 +584,9 @@ def shape_table(properties, boxes):
 
 def write_blocks():
     properties = ["facing", "hang", "open", "row", "side"]
-    shapes, outlines = shape_table(properties, shape), shape_table(properties, outline)
-    for color in COLORS:
+    shapes = {"": shape_table(properties, shape), "sheer_": shape_table(properties, sheer_shape)}
+    outlines = shape_table(properties, outline)
+    for color, kind in itertools.product(COLORS, KINDS):
         block = {
             "template": "minecraft:%s_wool" % color,
             "properties": {
@@ -521,11 +605,11 @@ def write_blocks():
             },
             "default_state": {"facing": "north", "hang": "wall", "open": "false", "moving": "false",
                               "powered": "false", "row": "single", "side": "single"},
-            "shapes": shapes,
+            "shapes": shapes[kind],
             "outline_context_shapes": {"player": outlines},
             "collision_shapes": {"default": []},
         }
-        path = DATA / "horizon" / "block" / (color + "_curtain.json")
+        path = DATA / "horizon" / "block" / (named(color, kind) + ".json")
         path.parent.mkdir(parents=True, exist_ok=True)
         # Las tablas de formas son largas: van sin sangrar.
         path.write_bytes((json.dumps(block, separators=(",", ":")) + "\n").encode("utf-8"))
@@ -546,11 +630,13 @@ def unlock(recipe, item_name, items):
 
 
 def write_data():
-    names = ["%s:%s_curtain" % (ID, color) for color in COLORS]
+    names = {kind: ["%s:%s" % (ID, named(color, kind)) for color in COLORS] for kind in KINDS}
     unlocks = DATA / "advancement" / "recipes" / "decorations"
-    for color, name in zip(COLORS, names):
-        path = color + "_curtain"
-        wool = "minecraft:%s_wool" % color
+    for color, kind in itertools.product(COLORS, KINDS):
+        path, others = named(color, kind), "#%s:%scurtains" % (ID, kind)
+        name = "%s:%s" % (ID, path)
+        # Cada cortina sale de la lana de su color. Los visillos salen blancos, de hilo, y se tinen.
+        fabric, has = ("minecraft:string", "has_string") if kind else ("minecraft:%s_wool" % color, "has_wool")
         # Se lleva puesto el dibujo que tenga.
         design = {"type": "minecraft:copy_components", "source": "block_entity",
                   "include": ["minecraft:banner_patterns", "minecraft:base_color"]}
@@ -559,28 +645,30 @@ def write_data():
             "pools": [{"condition": {"type": "minecraft:survives_explosion"},
                        "entries": [{"type": "minecraft:item", "modifier": design, "name": name}], "rolls": 1}],
             "random_sequence": "%s:blocks/%s" % (ID, path)})
-        write_json(DATA / "recipe" / (path + ".json"), {
-            "type": "minecraft:crafting_shaped", "category": "building", "group": "curtain",
-            "key": {"|": "minecraft:stick", "#": wool},
-            "pattern": ["|||", "###"], "result": {"count": 6, "id": name}})
+        if not kind or color == "white":
+            write_json(DATA / "recipe" / (path + ".json"), {
+                "type": "minecraft:crafting_shaped", "category": "building", "group": kind + "curtain",
+                "key": {"|": "minecraft:stick", "#": fabric},
+                "pattern": ["|||", "###"], "result": {"count": 6, "id": name}})
+            write_json(unlocks / (path + ".json"), unlock(name, has, fabric))
         write_json(DATA / "recipe" / ("dye_%s.json" % path), {
-            "type": "minecraft:crafting_shaped", "category": "building", "group": "dyed_curtain",
-            "key": {"#": "#%s:curtains" % ID, "D": "minecraft:%s_dye" % color},
+            "type": "minecraft:crafting_shaped", "category": "building", "group": "dyed_%scurtain" % kind,
+            "key": {"#": others, "D": "minecraft:%s_dye" % color},
             "pattern": ["###", "#D#", "###"], "result": {"count": 8, "id": name}})
         # Como los escudos: la cortina lisa y un estandarte, que aquí sí se gasta.
         write_json(DATA / "recipe" / ("decorate_%s.json" % path), {
             "type": "minecraft:crafting_special_shielddecoration", "banner": "#minecraft:banners",
             "target": name, "result": {"id": name}})
-        write_json(unlocks / (path + ".json"), unlock(name, "has_wool", wool))
         write_json(unlocks / ("dye_%s.json" % path),
-                   unlock("%s:dye_%s" % (ID, path), "has_curtain", "#%s:curtains" % ID))
-    for kind in ("block", "item"):
-        write_json(DATA / "tags" / kind / "curtains.json", {"values": names})
+                   unlock("%s:dye_%s" % (ID, path), "has_%scurtain" % kind, others))
+    for registry, kind in itertools.product(("block", "item"), KINDS):
+        write_json(DATA / "tags" / registry / (kind + "curtains.json"), {"values": names[kind]})
     # Las tijeras las quitan tan deprisa como la lana.
     write_json(ROOT / "data" / "minecraft" / "tags" / "block" / "shears_major_breaking_speed.json",
-               {"values": ["#%s:curtains" % ID]})
+               {"values": ["#%s:%scurtains" % (ID, kind) for kind in KINDS]})
     write_json(DATA / "horizon" / "creative_tab" / "cortinas.json", {
-        "title": "itemGroup.%s.cortinas" % ID, "icon": "%s:red_curtain" % ID, "items": names})
+        "title": "itemGroup.%s.cortinas" % ID, "icon": "%s:red_curtain" % ID,
+        "items": names[""] + names["sheer_"]})
 
 
 # --------------------------------------------------------------------------- textos y sonidos
@@ -589,6 +677,9 @@ ENGLISH = ["White", "Orange", "Magenta", "Light Blue", "Yellow", "Lime", "Pink",
            "Purple", "Blue", "Brown", "Green", "Red", "Black"]
 SPANISH = ["blanca", "naranja", "magenta", "azul claro", "amarilla", "verde lima", "rosa", "gris", "gris claro",
            "cian", "morada", "azul", "marrón", "verde", "roja", "negra"]
+# Los visillos son masculinos.
+SPANISH_SHEER = ["blanco", "naranja", "magenta", "azul claro", "amarillo", "verde lima", "rosa", "gris",
+                 "gris claro", "cian", "morado", "azul", "marrón", "verde", "rojo", "negro"]
 # Cada variante nombra los colores como los nombra el juego en ese idioma.
 VARIANTS = {
     "es_es": {},
@@ -605,6 +696,16 @@ FRENCH = ["blanc", "orange", "magenta", "bleu clair", "jaune", "vert clair", "ro
           "violet", "bleu", "marron", "vert", "rouge", "noir"]
 GERMAN = ["Weißer", "Oranger", "Magenta", "Hellblauer", "Gelber", "Hellgrüner", "Rosa", "Grauer", "Hellgrauer",
           "Türkiser", "Violetter", "Blauer", "Brauner", "Grüner", "Roter", "Schwarzer"]
+GERMAN_SHEER = ["Weiße", "Orange", "Magenta", "Hellblaue", "Gelbe", "Hellgrüne", "Rosa", "Graue", "Hellgraue",
+                "Türkise", "Violette", "Blaue", "Braune", "Grüne", "Rote", "Schwarze"]
+# El visillo de un color en cada idioma, y los colores.
+SHEER = {
+    "pt_br": ("Cortina de Voil %s", PORTUGUESE),
+    "pt_pt": ("Cortina de Voile %s", PORTUGUESE),
+    "fr_fr": ("Voilage %s", FRENCH),
+    "fr_ca": ("Voilage %s", FRENCH),
+    "de_de": ("%s Gardine", GERMAN_SHEER),
+}
 # Las cortinas, la de un color, los colores con lo que cambia en cada variante, y lo que se oye.
 OTHERS = {
     "pt_br": ("Cortinas", "Cortina %s", PORTUGUESE, {}, "Cortina se abre", "Cortina se fecha"),
@@ -649,9 +750,10 @@ SETTING = {
 
 
 def write_texts():
-    def lang(code, title, block, opens, closes):
+    def lang(code, title, block, sheer, opens, closes):
         texts = {"itemGroup.%s.cortinas" % ID: title}
-        texts.update(("block.%s.%s_curtain" % (ID, color), block(color, i)) for i, color in enumerate(COLORS))
+        for kind, called in zip(KINDS, (block, sheer)):
+            texts.update(("block.%s.%s" % (ID, named(color, kind)), called(color, i)) for i, color in enumerate(COLORS))
         texts["subtitles.%s.curtain.open" % ID] = opens
         texts["subtitles.%s.curtain.close" % ID] = closes
         label, tooltip, options = SETTING[code[:2]]
@@ -661,12 +763,17 @@ def write_texts():
                      for key, option in zip(("auto", "full", "reduced", "minimal"), options))
         write_json(ASSETS / "lang" / (code + ".json"), texts)
 
-    lang("en_us", "Curtains", lambda _, i: ENGLISH[i] + " Curtain", "Curtain opens", "Curtain closes")
+    def colored(block, colors, changes):
+        return lambda color, i: block % changes.get(color, colors[i])
+
+    lang("en_us", "Curtains", colored("%s Curtain", ENGLISH, {}), colored("%s Sheer Curtain", ENGLISH, {}),
+         "Curtain opens", "Curtain closes")
     for code, changes in VARIANTS.items():
-        lang(code, "Cortinas", lambda color, i, c=changes: "Cortina " + c.get(color, SPANISH[i]),
+        sheer = {color: word.replace("rosada", "rosado") for color, word in changes.items()}
+        lang(code, "Cortinas", colored("Cortina %s", SPANISH, changes), colored("Visillo %s", SPANISH_SHEER, sheer),
              "Se abre una cortina", "Se cierra una cortina")
     for code, (title, block, colors, changes, opens, closes) in OTHERS.items():
-        lang(code, title, lambda color, i, b=block, c=colors, d=changes: b % d.get(color, c[i]), opens, closes)
+        lang(code, title, colored(block, colors, changes), colored(*SHEER[code], changes), opens, closes)
     # El roce de tela del juego, nombrado (no copiado) y con subtitulo propio.
     rustle = "minecraft:item.armor.equip_leather"
     write_json(ASSETS / "sounds.json", {

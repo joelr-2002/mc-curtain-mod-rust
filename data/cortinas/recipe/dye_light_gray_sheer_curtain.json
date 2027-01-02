@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "group": "dyed_sheer_curtain",
+  "key": {
+    "#": "#cortinas:sheer_curtains",
+    "D": "minecraft:light_gray_dye"
+  },
+  "pattern": [
+    "###",
+    "#D#",
+    "###"
+  ],
+  "result": {
+    "count": 8,
+    "id": "cortinas:light_gray_sheer_curtain"
+  }
+}

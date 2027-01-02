@@ -47,6 +47,9 @@ pub const TILE: [usize; 2] = [FACE + 2 * STRIPS, 16 * FINE[1]];
 /// Lo que se deja sin usar en el borde de cada recorte, para no pisar el de al lado. En píxeles.
 const INSET: f32 = 0.02;
 
+/// Lo que hay desde el centro de un punto de esa textura hasta casi su borde.
+const HALF: f32 = 0.49 / FINE[0] as f32;
+
 /// Los colores de la tela, los de `tools/generar_recursos.py`, en el orden de [`COLORS`].
 const CLOTH: [[u8; 3]; 16] = [
     [232, 230, 222], [222, 120, 38], [184, 70, 170], [106, 174, 218], [238, 194, 60], [126, 188, 46], [234, 146, 170],
@@ -345,12 +348,12 @@ impl Window {
     /// que lleva pintado, y transparente donde no lleva nada. Cuatro bytes por punto, de arriba abajo.
     pub fn tile(&self, print: &Print, cloth: &[u8], front: bool) -> Vec<u8> {
         let edge = (cloth.len() / 4).isqrt();
-        let texel = |at: f32| (at / 16.0 * edge as f32) as usize;
+        let texel = |at: f32| ((at / 16.0 * edge as f32) as usize).min(edge - 1);
         let point = |at: f32, n: usize| {
             let point = at / self.size[n];
             (point >= 0.0 && point < self.points[n] as f32).then_some(point as usize)
         };
-        // Cada columna de la textura: la de la tela y la del dibujo.
+        // Cada columna de la textura: las de la tela, que pueden ser dos si está tejida más fina, y la del dibujo.
         let columns: Vec<_> = (0..TILE[0])
             .map(|u| {
                 let (across, x) = match u.checked_sub(FACE) {
@@ -362,7 +365,8 @@ impl Window {
                     // Un canto lleva la columna más oscura de la tela, con lo que hay pintado justo a su lado.
                     Some(n) => (0.5, (n / 2 * 2) as f32 + if n % 2 == 0 { INSET } else { 2.0 - INSET }),
                 };
-                (texel(across), point((16 * self.cell.at[0] + 16) as f32 - x, 0))
+                let threads = [across - HALF, across + HALF].map(texel);
+                (threads, point((16 * self.cell.at[0] + 16) as f32 - x, 0))
             })
             .collect();
         let (mut tile, mut last) = (Vec::with_capacity(4 * TILE[0] * TILE[1]), None);
@@ -374,11 +378,14 @@ impl Window {
                 tile.extend_from_within(tile.len() - 4 * TILE[0]..);
                 continue;
             }
-            for (across, column) in &columns {
+            for (threads, column) in &columns {
                 let color = column.zip(row).and_then(|(column, row)| print.at(column, row));
-                let white = &cloth[4 * (line + across)..];
+                // Los huecos de la tela se quedan sin pintar. Lo que está a medias entre un hilo y un hueco se
+                // pinta, que si no asomaría la tela.
+                let [one, other] = threads.map(|across| &cloth[4 * (line + across)..][..4]);
+                let white = if one[3] > 0 { one } else { other };
                 let part = |n: usize, color: u32| (u32::from(white[n]) * (color >> (16 - 8 * n) & 0xFF) / 0xFF) as u8;
-                tile.extend(color.map_or([0; 4], |color| [part(0, color), part(1, color), part(2, color), u8::MAX]));
+                tile.extend(color.map_or([0; 4], |color| [part(0, color), part(1, color), part(2, color), white[3]]));
             }
         }
         tile
@@ -521,7 +528,7 @@ mod tests {
     }
 
     fn sheet(front: bool, bar: bool, hem: bool) -> Sheet {
-        Sheet { hang: Hang::Wall, bar, hem, front, fine: false }
+        Sheet { hang: Hang::Wall, bar, hem, front, fine: false, sheer: false }
     }
 
     /// Lo que se ve pintado en un punto de la pieza: lo de la tira que hay ahí, que tapa lo que las de al lado

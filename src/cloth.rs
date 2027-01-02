@@ -225,27 +225,39 @@ pub struct Sheet {
     pub front: bool,
     /// Si cada tira va en dos trozos que además se inclinan, para la tela que aparta un jugador.
     pub fine: bool,
+    /// Si es la de un visillo: sin forro ni nada escondido detrás, que se vería por los huecos.
+    pub sheer: bool,
 }
 
 const HANGS: [Hang; 2] = [Hang::Wall, Hang::Center];
 
 impl Sheet {
-    pub const COUNT: usize = 32;
+    pub const COUNT: usize = 48;
 
+    /// Los trozos de un visillo son iguales cuelgue donde cuelgue, y el juego no guarda más de 256 modelos: los de
+    /// pared y los de en medio comparten el suyo.
     pub fn index(self) -> usize {
-        let hang = usize::from(self.hang == Hang::Center);
+        let hang = if self.sheer { 2 } else { usize::from(self.hang == Hang::Center) };
         [self.fine, self.front, self.hem, self.bar].into_iter().fold(hang, |n, on| 2 * n + usize::from(on))
     }
 
     /// Todos, en el orden de [`index`](Self::index).
     pub fn all() -> impl Iterator<Item = Self> {
         (0..Self::COUNT).map(|n| Self {
-            hang: HANGS[n >> 4],
+            hang: HANGS[(n >> 4) % 2],
+            sheer: n >> 4 == 2,
             fine: n & 8 != 0,
             front: n & 4 != 0,
             hem: n & 2 != 0,
             bar: n & 1 != 0,
         })
+    }
+
+    /// Lo que hay que mover su modelo para que quede en su sitio cuando mira hacia `facing`: los de los visillos
+    /// están hechos para colgar de una pared.
+    pub fn shift(self, facing: Facing) -> [f32; 3] {
+        let ahead = if self.sheer { axis(Hang::Wall) - axis(self.hang) } else { 0.0 };
+        facing.normal().map(|n| ahead * n as f32)
     }
 
     /// Las alturas en las que se decide dónde está la tela, de arriba abajo. Entre una y la
@@ -262,7 +274,7 @@ impl Sheet {
     /// En cuántos trozos va lo que hay por encima de la barra: aparte, porque no se balancea. Si la aparta
     /// alguien, uno por tira. Por detrás de una de pared ya lo tapan las tiras.
     fn headers(self) -> usize {
-        match self.bar && (self.front || self.hang == Hang::Center) {
+        match self.bar && !self.sheer && (self.front || self.hang == Hang::Center) {
             true if self.fine => STRIPS,
             true => 2,
             false => 0,
@@ -274,6 +286,7 @@ impl Sheet {
         let (axis, ahead) = (axis(self.hang), strip % 2 == 0);
         match (self.front, self.hang) {
             (true, _) => axis - if ahead { 1.0 } else { 0.0 },
+            (false, _) if self.sheer => axis + if ahead { 0.0 } else { 1.0 },
             (false, Hang::Wall) => 16.0,
             (false, Hang::Center) => axis + if ahead { 0.5 } else { 1.0 },
         }
@@ -309,7 +322,7 @@ impl Sheet {
                     ],
                     z,
                     wide: self.wide(strip),
-                    goes_on: !(self.hem && span[1] == 0.0),
+                    goes_on: !(self.sheer || self.hem && span[1] == 0.0),
                     edges: [edge; 2],
                     front: self.front,
                 });
@@ -336,6 +349,10 @@ impl Sheet {
     /// Hasta dónde llega una tira a los lados. En los bordes del bloque, siempre un poco más allá.
     fn wide(self, strip: usize) -> [f32; 2] {
         let x = 2.0 * strip as f32;
+        if self.sheer {
+            // Lo que se metiera bajo la de al lado se vería a través de ella.
+            return [x, x + 2.0];
+        }
         let tuck = if self.near(strip) { 0.0 } else { TUCK };
         let tuck = |border: bool| if border { tuck.max(0.1) } else { tuck };
         [x - tuck(strip == 0), x + 2.0 + tuck(strip == STRIPS - 1)]
@@ -343,7 +360,7 @@ impl Sheet {
 
     /// A qué hondura se ve una tira. En el forro, que es liso, las que se meten debajo se apartan un poco.
     fn depth(self, strip: usize) -> f32 {
-        let lining = !self.front && self.hang == Hang::Wall;
+        let lining = !self.sheer && !self.front && self.hang == Hang::Wall;
         self.plane(strip) - if lining && !self.near(strip) { UNDER } else { 0.0 }
     }
 
@@ -360,6 +377,20 @@ impl Sheet {
         let mut patch = Patch::new([x + 1.0, from, plane], self.fine);
         let (near, wide) = (self.near(strip), self.wide(strip));
 
+        if self.sheer {
+            // Como en el bloque: una caja de un píxel de grueso, sin nada más detrás.
+            let (side, z) = if self.front { (North, [plane, plane + 1.0]) } else { (South, [plane - 1.0, plane]) };
+            let (a, b) = ([x, bottom, z[0]], [x + 2.0, top, z[1]]);
+            patch.add(&[side], a, b, None);
+            patch.add_edges(&[West, East], a, b);
+            if ends {
+                patch.add(&[Down], a, b, Some([x, 15.0, x + 2.0, 16.0]));
+            }
+            if hangs && ahead {
+                patch.add_tab([x, x + 2.0], axis, self.front);
+            }
+            return patch;
+        }
         if self.front {
             // Los cantos se meten bastante detrás de las de al lado, que pueden quedar más hondas.
             let back = if self.hang == Hang::Wall { 16.0 } else { axis + 2.0 };
@@ -734,11 +765,27 @@ pub mod tests {
     }
 
     #[test]
+    fn the_game_can_keep_all_the_models() {
+        // Tres juegos, uno por cada manera de oscurecer las caras.
+        assert!(3 * (Sheet::COUNT + Fold::COUNT) <= 256);
+        // Y para que quepan, los visillos comparten el suyo.
+        for sheet in Sheet::all().filter(|sheet| sheet.sheer) {
+            let center = Sheet { hang: Hang::Center, ..sheet };
+            assert_eq!(center.index(), sheet.index());
+            let faces = |sheet: Sheet| sheet.patches().into_iter().map(|patch| patch.faces).collect::<Vec<_>>();
+            assert_eq!(faces(center), faces(sheet), "{sheet:?}");
+        }
+    }
+
+    #[test]
     fn at_rest_nothing_moves() {
-        for sheet in Sheet::all() {
-            for (patch, place) in placed(sheet, &Drawn(&Test(0.0), sheet)) {
+        let centers = Sheet::all().filter(|sheet| sheet.sheer).map(|sheet| Sheet { hang: Hang::Center, ..sheet });
+        for sheet in Sheet::all().chain(centers) {
+            // Su modelo puede ser el de los que cuelgan de otra manera.
+            let (model, shift) = (Sheet::all().nth(sheet.index()).unwrap(), sheet.shift(Facing::North));
+            for ((_, place), patch) in placed(sheet, &Drawn(&Test(0.0), sheet)).into_iter().zip(model.patches()) {
                 for corner in patch.faces.iter().flat_map(|face| face.corners) {
-                    let still = [0, 1, 2].map(|n| corner[n] + patch.origin[n]);
+                    let still = [0, 1, 2].map(|n| corner[n] + patch.origin[n] + shift[n]);
                     assert!(near(place(corner), still, 0.001), "{sheet:?}: {:?} {still:?}", place(corner));
                 }
             }
@@ -752,17 +799,24 @@ pub mod tests {
             let seen = if sheet.front { -1.0 } else { 1.0 };
             let faces: Vec<_> = patches.iter().flat_map(|patch| patch.faces.iter().map(move |face| (patch, face))).collect();
             assert!(faces.iter().all(|(_, face)| face.normal[2] * seen >= 0.0), "{sheet:?}");
-            // Desde la cámara no se ve nada a través, ni siquiera en los bordes.
+            let (low, high) = (if sheet.hem { 1.0 } else { 0.0 }, if sheet.bar { 13.0 } else { 16.0 });
+            // Desde la cámara no se ve nada a través, ni siquiera en los bordes. Un visillo es una sola hoja: otra
+            // detrás le taparía los huecos.
             for (x, y) in (0..160).step_by(3).flat_map(|x| (0..160).step_by(7).map(move |y| (x, y))) {
                 let (x, y) = (x as f32 / 10.0 + 0.05, y as f32 / 10.0 + 0.05);
-                let covered = faces.iter().any(|(patch, face)| {
+                let covers = |(patch, face): &&(&Patch, &Face)| {
                     let at = |axis: usize| face.corners.map(|corner| corner[axis] + patch.origin[axis]);
                     let inside = |values: [f32; 4], n: f32| {
                         values.into_iter().fold(f32::MAX, f32::min) <= n && n <= values.into_iter().fold(f32::MIN, f32::max)
                     };
                     face.normal[2] != 0.0 && inside(at(0), x) && inside(at(1), y)
-                });
-                assert!(covered, "{sheet:?} en {x}, {y}");
+                };
+                let layers = faces.iter().filter(covers).count();
+                if !sheet.sheer {
+                    assert!(layers > 0, "{sheet:?} en {x}, {y}");
+                } else if y < high {
+                    assert_eq!(layers, usize::from(y > low), "{sheet:?} en {x}, {y}");
+                }
             }
         }
     }

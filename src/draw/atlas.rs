@@ -6,6 +6,7 @@
 //! punto, que se ve igual. Con shaders se pone siempre así, porque a estas texturas no les dan ni luz ni sombra, y
 //! se ve a través de ellas.
 
+use crate::Fabric;
 use crate::curtain::Facing;
 use crate::design::{Cell, Decal, Print, TILE, Window};
 use mod_api::{ClientHost, DynamicTextureError, Identifier, RenderTypeRef};
@@ -29,17 +30,18 @@ const REST: f64 = 20.0;
 /// Las dos luces con las que el juego sombrea lo que no es un bloque.
 const LIGHTS: [[f32; 3]; 2] = [[0.161_7, 0.808_5, -0.565_9], [-0.161_7, 0.808_5, 0.565_9]];
 
-/// Lo que cambia de una cara a otra con el mismo dibujo: si se ve por delante, si tiene dobladillo y cuánto se
-/// aclara.
+/// Lo que cambia de una cara a otra con el mismo dibujo: si se ve por delante, si tiene dobladillo, si es de un
+/// visillo y cuánto se aclara.
 #[derive(Clone, Copy)]
 pub struct Side {
     pub front: bool,
     pub hem: bool,
+    pub sheer: bool,
     pub gain: f32,
 }
 
 /// Qué cara es: su dibujo, el trozo que le toca y cómo es.
-type Key = (usize, Cell, bool, bool, u32);
+type Key = (usize, Cell, [bool; 3], u32);
 
 /// Una cara cuya imagen hace falta.
 struct Wanted {
@@ -112,8 +114,8 @@ pub struct Atlas {
     slots: Vec<Slot>,
     found: HashMap<Key, usize>,
     wanted: Vec<Wanted>,
-    /// La tela blanca, sin dobladillo y con él.
-    cloth: Option<[Vec<u8>; 2]>,
+    /// La tela blanca, sin dobladillo y con él, y la de los visillos.
+    cloth: Option<[[Vec<u8>; 2]; 2]>,
     /// La hora del último fotograma en el que hizo falta una.
     time: f64,
 }
@@ -128,7 +130,8 @@ impl Atlas {
     /// La imagen de una cara, si está hecha. Si no, la encarga.
     pub fn find(&mut self, print: &Arc<Print>, window: &Window, side: Side, time: f64) -> Option<Tile> {
         self.time = time;
-        let key = (Arc::as_ptr(print) as usize, window.cell, side.front, side.hem, side.gain.to_bits());
+        let kind = [side.front, side.hem, side.sheer];
+        let key = (Arc::as_ptr(print) as usize, window.cell, kind, side.gain.to_bits());
         if let Some(&slot) = self.found.get(&key) {
             self.slots[slot].used = time;
             return Some(Tile { page: self.pages[slot / ROOM], at: corner(slot), gain: side.gain });
@@ -145,7 +148,8 @@ impl Atlas {
             let Some(cloth) = self.cloth(host) else {
                 return;
             };
-            let mut image = window.tile(&print, &cloth[usize::from(side.hem)], side.front);
+            let cloth = &cloth[usize::from(side.sheer)][usize::from(side.hem)];
+            let mut image = window.tile(&print, cloth, side.front);
             for part in image.chunks_exact_mut(4).flat_map(|point| &mut point[..3]) {
                 *part = (f32::from(*part) * side.gain).round().min(255.0) as u8;
             }
@@ -166,11 +170,15 @@ impl Atlas {
     }
 
     /// Lo que se ve de la tela blanca, si el juego ya la tiene.
-    fn cloth(&mut self, host: &dyn ClientHost) -> Option<&[Vec<u8>; 2]> {
+    fn cloth(&mut self, host: &dyn ClientHost) -> Option<&[[Vec<u8>; 2]; 2]> {
         if self.cloth.is_none() {
-            let sprites = host.texture_sprites(&["cortinas:block/white_curtain", "cortinas:block/white_curtain_hem"]);
-            let pixels = host.sprite_pixels(&sprites.into_iter().collect::<Option<Vec<_>>>()?).ok()?;
-            self.cloth = pixels.into_iter().collect::<Option<Vec<_>>>()?.try_into().ok();
+            let white = |sheer: bool| {
+                let names = [false, true].map(|hem| Fabric { color: 0, sheer }.sprite("", hem));
+                let sprites = host.texture_sprites(&names.each_ref().map(String::as_str));
+                let pixels = host.sprite_pixels(&sprites.into_iter().collect::<Option<Vec<_>>>()?).ok()?;
+                pixels.into_iter().collect::<Option<Vec<_>>>()?.try_into().ok()
+            };
+            self.cloth = Some([white(false)?, white(true)?]);
         }
         self.cloth.as_ref()
     }

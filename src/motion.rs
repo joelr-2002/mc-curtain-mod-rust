@@ -584,7 +584,7 @@ impl Shape {
     /// El modelo de la tela extendida, vista por delante o por detrás.
     pub fn sheet(&self, front: bool) -> Sheet {
         let [up, down, ..] = self.piece.links;
-        Sheet { hang: self.piece.hang, bar: !up, hem: !down, front, fine: self.fine }
+        Sheet { hang: self.piece.hang, bar: !up, hem: !down, front, fine: self.fine, sheer: false }
     }
 
     /// Los montones de tela recogida que hay en esta pieza, y dónde.

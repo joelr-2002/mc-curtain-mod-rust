@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:crafting_special_shielddecoration",
+  "banner": "#minecraft:banners",
+  "target": "cortinas:purple_sheer_curtain",
+  "result": {
+    "id": "cortinas:purple_sheer_curtain"
+  }
+}

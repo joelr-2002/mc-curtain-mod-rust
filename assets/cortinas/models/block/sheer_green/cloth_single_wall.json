@@ -1,0 +1,7 @@
+{
+  "parent": "cortinas:block/template/sheer_single_wall",
+  "textures": {
+    "particle": "cortinas:block/green_sheer_curtain_hem",
+    "cloth": "cortinas:block/green_sheer_curtain_hem"
+  }
+}

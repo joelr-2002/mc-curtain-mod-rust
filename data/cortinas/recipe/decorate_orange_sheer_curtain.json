@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:crafting_special_shielddecoration",
+  "banner": "#minecraft:banners",
+  "target": "cortinas:orange_sheer_curtain",
+  "result": {
+    "id": "cortinas:orange_sheer_curtain"
+  }
+}

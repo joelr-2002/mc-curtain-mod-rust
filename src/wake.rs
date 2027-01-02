@@ -8,7 +8,7 @@ use crate::curtain::{Curtain, Pos};
 use crate::hide::{Players, Sheets};
 use crate::motion;
 use crate::quality::Level;
-use crate::{Act, Look, Served, lock};
+use crate::{Act, Look, Served, is_sheer, lock};
 use mod_api::{BlockKey, EntityRef, ServerHost};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -154,7 +154,9 @@ fn settle(level: &mut Served<'_>, around: &mut Around, sliding: &BTreeMap<Pos, u
     let pieces = cells.into_iter().filter_map(|pos| Some((pos, level.piece(pos)?)));
     let closed: BTreeMap<Pos, Curtain> = pieces.filter(|(_, piece)| !piece.open).collect();
     let chosen = around.chosen(closed.keys().copied());
-    let sheets = Sheets::new(closed.iter().map(|(pos, piece)| (*pos, *piece)));
+    // Un visillo no esconde a nadie: se ve a través.
+    let hides = |pos: Pos| level.state(pos).is_some_and(|state| !is_sheer(&level.facts(), state.block()));
+    let sheets = Sheets::new(closed.iter().filter(|(pos, _)| hides(**pos)).map(|(pos, piece)| (*pos, *piece)));
     for (pos, piece) in closed {
         let moving = chosen.contains(&pos);
         if piece.moving != moving && !sliding.contains_key(&pos) {
